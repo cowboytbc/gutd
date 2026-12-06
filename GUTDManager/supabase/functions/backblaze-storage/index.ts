@@ -11,13 +11,9 @@ import {
 } from "npm:@aws-sdk/client-s3@3";
 import { getSignedUrl } from "npm:@aws-sdk/s3-request-presigner@3";
 import { createClient, type SupabaseClient, type User } from "npm:@supabase/supabase-js@2";
+import { corsHeaders } from "./cors.ts";
 import { multipartPartSize, validPart } from "./multipart.ts";
 
-const corsHeaders = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "authorization, apikey, content-type",
-  "Access-Control-Allow-Methods": "POST, OPTIONS",
-};
 const SUPABASE_FILE_SIZE_LIMIT = 50 * 1024 * 1024;
 const MAX_FILE_SIZE = 10_000_000_000_000;
 const DEFAULT_STORAGE_LIMIT_BYTES = 1_000_000_000;
