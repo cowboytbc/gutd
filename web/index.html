@@ -103,7 +103,12 @@
             <label>Choose a file<input id="vault-file" type="file" required></label>
             <button type="submit">Upload to Vault</button>
           </form>
-          <p class="muted">Files are private to the band. Maximum 50 MB each.</p>
+          <form id="folder-form" class="stack" hidden>
+            <label>Choose a recording session folder<input id="folder-input" type="file" webkitdirectory multiple required></label>
+            <button type="submit">Upload folder</button>
+          </form>
+          <label id="folder-filter-label" hidden>Recording folder<select id="folder-filter"><option value="">All folders</option></select></label>
+          <p class="muted">Files are private to the band.</p>
           <div id="files" class="file-grid"></div>
         </section>
       </section>

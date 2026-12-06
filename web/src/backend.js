@@ -89,13 +89,13 @@ export async function pinMessage(id, pinned) {
   checked(await supabase.rpc('set_band_message_pinned', { p_message_id: id, p_is_pinned: pinned }));
 }
 
-export async function deleteMessage(message, userId, bandId) {
+export async function deleteMessage(message, bandId) {
   if (message.image_path) {
     checked(await supabase.rpc('finalize_chat_photo_delete', { p_message_id: message.id, p_check_only: true }));
     await storage.removeRegistered('chat-photos', message.image_path, message.image_storage_provider, { messageId: message.id });
     checked(await supabase.rpc('finalize_chat_photo_delete', { p_message_id: message.id, p_check_only: false }));
   } else {
-    const rows = checked(await supabase.from('band_messages').delete().eq('id', message.id).eq('band_id', bandId).eq('sender_id', userId).select('id'));
+    const rows = checked(await supabase.from('band_messages').delete().eq('id', message.id).eq('band_id', bandId).select('id'));
     if (rows.length !== 1) throw new Error('The message was not deleted; it may no longer exist.');
   }
 }
@@ -112,17 +112,32 @@ export async function addEvent(bandId, title, startsAt, location) {
   }));
 }
 
-export async function files(bandId, category) {
-  return checked(await supabase.from('band_files').select('id,storage_path,storage_provider,file_name,category,created_at')
-    .eq('band_id', bandId).eq('category', category).order('created_at', { ascending: false }).limit(200));
+export async function deleteEvent(bandId, id) {
+  const rows = checked(await supabase.from('band_events').delete().eq('band_id', bandId).eq('id', id).eq('event_type', 'event').select('id'));
+  if (rows.length !== 1) throw new Error('The event was not deleted; it may no longer exist.');
 }
 
-export async function uploadFile(user, bandId, category, file) {
+export async function files(bandId, category) {
+  const rows = [];
+  const pageSize = 200;
+  while (true) {
+    const page = checked(await supabase.from('band_files').select('id,storage_path,storage_provider,file_name,category,folder_path,created_at')
+      .eq('band_id', bandId).eq('category', category).order('created_at', { ascending: false })
+      .order('id', { ascending: false }).range(rows.length, rows.length + pageSize - 1));
+    rows.push(...page);
+    if (page.length < pageSize) return rows;
+  }
+}
+
+export async function uploadFile(user, bandId, category, file, folderPath = '') {
   validateFile(file);
+  if (folderPath && (category !== 'recording_sessions' || folderPath.length > 1024
+    || folderPath.includes('\\') || folderPath.split('/').some(part => !part || part === '.' || part === '..')))
+    throw new Error('The recording folder path is invalid.');
   const path = `${bandId}/${user.id}/${crypto.randomUUID().replaceAll('-', '')}/${file.name}`;
   const provider = await storage.upload('band-files', 'vault', path, file, file.type || 'application/octet-stream');
   await insertWithCleanup('band_files', 'storage_path', {
-    band_id: bandId, storage_path: path, storage_provider: provider, file_name: file.name, category, uploaded_by: user.id
+    band_id: bandId, storage_path: path, storage_provider: provider, file_name: file.name, category, folder_path: folderPath, uploaded_by: user.id
   }, 'band-files', 'vault', path, provider);
 }
 

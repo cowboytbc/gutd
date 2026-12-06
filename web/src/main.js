@@ -1,11 +1,11 @@
 import './style.css';
 import * as api from './backend.js';
-import { localDateKey, localDateTime, messageTime, previewKind, splitLinks } from './utils.js';
+import { isCalendarReminder, localDateKey, localDateTime, messageTime, previewKind, recordingFolderPath, splitLinks } from './utils.js';
 
 const $ = id => document.getElementById(id);
 const state = {
   user: null, member: null, generation: 0, tab: 'chat', signup: false, pinned: false,
-  profiles: new Map(), profileRefresh: 0, chatKey: '', events: [],
+  profiles: new Map(), profileRefresh: 0, chatKey: '', events: [], vaultRows: [],
   month: new Date(new Date().getFullYear(), new Date().getMonth(), 1), selected: localDateKey(new Date()),
   signed: new Map(), chatTimer: null, requestTimer: null
 };
@@ -51,6 +51,7 @@ function reset() {
   state.profileRefresh = 0;
   state.signed.clear();
   state.events = [];
+  state.vaultRows = [];
   $('messages').replaceChildren();
   $('events').replaceChildren();
   $('files').replaceChildren();
@@ -64,6 +65,7 @@ function reset() {
   $('chat-file').value = '';
   $('chat-file-name').textContent = '';
   $('vault-file').value = '';
+  $('folder-input').value = '';
   $('waiting').hidden = true;
   $('workspace').hidden = true;
   $('sign-out').hidden = true;
@@ -199,18 +201,20 @@ function configureDownload(link, url, provider, fileName) {
   link.href = url;
   link.download = fileName;
   if (provider !== 'backblaze') return;
+  link.target = '_blank';
+  link.rel = 'noopener noreferrer';
+  if (typeof window.showSaveFilePicker !== 'function') return;
   link.addEventListener('click', async event => {
     event.preventDefault();
     try {
+      const handle = await window.showSaveFilePicker({ suggestedName: fileName });
       const response = await fetch(url);
       if (!response.ok) throw new Error(`Download failed (${response.status}).`);
-      const objectUrl = URL.createObjectURL(await response.blob());
-      const download = element('a');
-      download.href = objectUrl;
-      download.download = fileName;
-      download.click();
-      setTimeout(() => URL.revokeObjectURL(objectUrl), 60000);
+      if (!response.body) throw new Error('The browser cannot stream this download.');
+      const destination = await handle.createWritable();
+      await response.body.pipeTo(destination);
     } catch (error) {
+      if (error.name === 'AbortError') return;
       status(`Could not download file: ${error.message}`);
     }
   });
@@ -290,9 +294,9 @@ function renderMessage(row, generation) {
   actions.append(button(row.is_pinned ? 'Unpin' : 'Pin', 'pin', async () => {
     await api.pinMessage(row.id, !row.is_pinned); await loadChat(true);
   }));
-  if (own) actions.append(button('Delete', 'danger', async () => {
+  if (own || isCalendarReminder(row)) actions.append(button('Delete', 'danger', async () => {
     if (!confirm('Delete this message and its attachment?')) return;
-    await api.deleteMessage(row, state.user.id, state.member.band_id); await loadChat(true);
+    await api.deleteMessage(row, state.member.band_id); await loadChat(true);
   }));
   card.append(actions);
   return card;
@@ -361,6 +365,10 @@ function renderCalendar() {
   for (const row of rows) {
     const card = element('article', undefined, 'event');
     card.append(element('strong', row.title), element('p', `${new Date(row.starts_at).toLocaleTimeString([], { timeStyle: 'short' })}${row.location ? ` · ${row.location}` : ''}`, 'muted'));
+    card.append(button('Delete', 'danger', async () => {
+      if (!confirm(`Delete ${row.title} for the whole band?`)) return;
+      await api.deleteEvent(state.member.band_id, row.id); await loadCalendar(); status('Event deleted.');
+    }));
     list.append(card);
   }
 }
@@ -370,6 +378,23 @@ async function loadFiles() {
   const category = $('vault-category').value;
   const rows = await api.files(state.member.band_id, category);
   if (generation !== state.generation || category !== $('vault-category').value) return;
+  state.vaultRows = rows;
+  const filter = $('folder-filter');
+  const selected = filter.value;
+  filter.replaceChildren(new Option('All folders', ''));
+  for (const path of [...new Set(rows.map(row => row.folder_path).filter(Boolean))].sort())
+    filter.add(new Option(path, path));
+  if ([...filter.options].some(option => option.value === selected)) filter.value = selected;
+  $('folder-form').hidden = category !== 'recording_sessions';
+  $('folder-filter-label').hidden = category !== 'recording_sessions';
+  renderFiles();
+}
+
+function renderFiles() {
+  const generation = state.generation;
+  const category = $('vault-category').value;
+  const selectedFolder = $('folder-filter').value;
+  const rows = selectedFolder ? state.vaultRows.filter(row => row.folder_path === selectedFolder) : state.vaultRows;
   const list = $('files');
   vaultObserver?.disconnect();
   vaultObserver = makeObserver();
@@ -381,6 +406,7 @@ async function loadFiles() {
       const image = element('img'); image.alt = row.file_name; image.loading = 'lazy'; card.append(image);
     }
     card.append(element('strong', row.file_name));
+    if (row.folder_path) card.append(element('p', row.folder_path, 'muted'));
     const actions = element('div', undefined, 'actions');
     const open = button('Open', 'quiet', () => openVaultFile(row));
     const download = element('a', 'Download');
@@ -554,6 +580,38 @@ $('event-form').addEventListener('submit', event => {
   });
 });
 $('vault-category').addEventListener('change', () => busy($('vault-category'), loadFiles));
+$('folder-filter').addEventListener('change', renderFiles);
+$('folder-form').addEventListener('submit', event => {
+  event.preventDefault();
+  busy(event.submitter || $('folder-form').querySelector('[type=submit]'), async () => {
+    const files = [...$('folder-input').files];
+    if (!files.length) throw new Error('Choose a non-empty recording folder.');
+    const paths = files.map(recordingFolderPath);
+    const user = state.user;
+    const bandId = state.member.band_id;
+    const generation = state.generation;
+    let uploaded = 0;
+    try {
+      for (let i = 0; i < files.length; i++) {
+        if (generation !== state.generation) throw new Error('Your session changed.');
+        status(`Uploading ${i + 1} of ${files.length}: ${files[i].name}`);
+        await api.uploadFile(user, bandId, 'recording_sessions', files[i], paths[i]);
+        uploaded++;
+      }
+    } catch (error) {
+      if (generation === state.generation) {
+        try { await loadFiles(); }
+        catch (refreshError) {
+          throw new Error(`${uploaded} of ${files.length} files uploaded. ${error.message} Could not refresh files: ${refreshError.message}`);
+        }
+      }
+      throw new Error(`${uploaded} of ${files.length} files uploaded. ${error.message}`);
+    } finally {
+      $('folder-input').value = '';
+    }
+    await loadFiles(); status(`Uploaded ${uploaded} files.`);
+  });
+});
 $('vault-form').addEventListener('submit', event => {
   event.preventDefault();
   busy(event.submitter || $('vault-form').querySelector('[type=submit]'), async () => {

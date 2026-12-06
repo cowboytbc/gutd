@@ -1,4 +1,9 @@
-export const MAX_FILE_SIZE = 50 * 1024 * 1024;
+export const MAX_FILE_SIZE = 10_000_000_000_000;
+
+export function isCalendarReminder(message) {
+  return message.sender_id === null && message.sender_email === 'MANAGER'
+    && (message.body || '').startsWith('Calendar reminder: ') && !message.image_path;
+}
 
 const types = {
   jpg: ['photo', 'image/jpeg'], jpeg: ['photo', 'image/jpeg'], png: ['photo', 'image/png'],
@@ -34,7 +39,19 @@ export function previewKind(name) {
 export function validateFile(file) {
   if (!file || !file.name || file.name.length > 255 || file.name === '.' || file.name === '..' || /[\\/]/.test(file.name))
     throw new Error('Choose a file with a valid name up to 255 characters.');
-  if (!file.size || file.size > MAX_FILE_SIZE) throw new Error('Choose a non-empty file no larger than 50 MB.');
+  if (!Number.isSafeInteger(file.size) || file.size < 0 || file.size > MAX_FILE_SIZE)
+    throw new Error('Choose a file no larger than 10 TB.');
+}
+
+export function recordingFolderPath(file) {
+  const path = file.webkitRelativePath;
+  if (typeof path !== 'string' || !path.endsWith(`/${file.name}`))
+    throw new Error('Your browser did not provide the folder path.');
+  const folder = path.slice(0, -file.name.length - 1);
+  if (!folder || folder.length > 1024 || folder.includes('\\')
+    || folder.split('/').some(part => !part || part === '.' || part === '..'))
+    throw new Error('The recording folder path is invalid.');
+  return folder;
 }
 
 export function localDateKey(date) {

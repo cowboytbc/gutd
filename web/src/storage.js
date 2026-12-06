@@ -43,9 +43,39 @@ export function createStorage(supabase, fetchFile = fetch) {
   async function prepare(kind, path, file, contentType, forceBackblaze = false) {
     const result = await invoke({ action: 'prepare-upload', kind, path, contentType, sizeBytes: file.size, forceBackblaze });
     if (result.provider === 'supabase') return result;
+    if (result.provider === 'backblaze' && result.multipart === true
+      && typeof result.sessionId === 'string' && Number.isSafeInteger(result.partSize) && result.partSize >= 5000000)
+      return result;
     if (result.provider !== 'backblaze' || typeof result.uploadUrl !== 'string')
       throw new Error('The storage service returned an invalid upload target.');
     return { provider: 'backblaze', uploadUrl: trustedUrl(result.uploadUrl, 'backblaze') };
+  }
+
+  async function uploadMultipart(target, file) {
+    try {
+      for (let offset = 0, partNumber = 1; offset < file.size; offset += target.partSize, partNumber++) {
+        const part = await invoke({ action: 'multipart-part', sessionId: target.sessionId, partNumber });
+        const url = trustedUrl(part.url, 'backblaze');
+        const response = await fetchFile(url, { method: 'PUT', body: file.slice(offset, offset + target.partSize) });
+        if (!response.ok) throw new Error(`Backblaze part upload failed (${response.status}): ${await response.text()}`);
+      }
+    } catch (error) {
+      try {
+        const result = await invoke({ action: 'multipart-abort', sessionId: target.sessionId });
+        if (result.aborted !== true) throw new Error('Backblaze did not confirm cancellation.');
+      } catch (abortError) {
+        throw new Error(`Upload failed: ${error.message}. Could not cancel the unfinished upload: ${abortError.message}`);
+      }
+      throw error;
+    }
+    let result;
+    try {
+      result = await invoke({ action: 'multipart-complete', sessionId: target.sessionId });
+    } catch (error) {
+      throw new Error(`The upload could not be confirmed; a stored copy may remain. Contact a manager before retrying: ${error.message}`);
+    }
+    if (result.completed !== true) throw new Error('The large upload could not be confirmed. Check before trying again.');
+    return 'backblaze';
   }
 
   async function uploadBackblaze(target, file, contentType) {
@@ -67,12 +97,14 @@ export function createStorage(supabase, fetchFile = fetch) {
   return {
     async upload(bucket, kind, path, file, contentType) {
       let target = await prepare(kind, path, file, contentType);
+      if (target.multipart) return uploadMultipart(target, file);
       if (target.provider === 'backblaze') return uploadBackblaze(target, file, contentType);
       const { error } = await supabase.storage.from(bucket).upload(path, file, { contentType });
       if (!error) return 'supabase';
       if (!isQuotaError(error)) throw new Error(error.message);
       target = await prepare(kind, path, file, contentType, true);
       if (target.provider !== 'backblaze') throw new Error('The storage service did not activate Backblaze.');
+      if (target.multipart) return uploadMultipart(target, file);
       return uploadBackblaze(target, file, contentType);
     },
 
