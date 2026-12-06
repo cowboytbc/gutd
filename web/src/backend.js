@@ -1,10 +1,12 @@
 import { createClient } from '@supabase/supabase-js';
 import { attachmentType, validateFile } from './utils.js';
+import { createStorage } from './storage.js';
 
 const supabase = createClient(
   'https://pibgazoibrdhwnotdazd.supabase.co',
   'sb_publishable_JLSX4s9PMX1fDjh_XDLNrQ_Bg9LIsWH'
 );
+const storage = createStorage(supabase);
 
 function checked({ data, error }) {
   if (error) throw new Error(error.message);
@@ -41,16 +43,12 @@ export async function profiles() {
 
 export async function messages(bandId) {
   const rows = checked(await supabase.from('band_messages')
-    .select('id,sender_id,sender_email,body,created_at,is_pinned,image_path,attachment_name,attachment_kind')
+    .select('id,sender_id,sender_email,body,created_at,is_pinned,image_path,image_storage_provider,attachment_name,attachment_kind')
     .eq('band_id', bandId).order('created_at', { ascending: false }).order('id', { ascending: false }).limit(100));
   return rows.reverse();
 }
 
-async function removeObject(bucket, path) {
-  checked(await supabase.storage.from(bucket).remove([path]));
-}
-
-async function insertWithCleanup(table, column, record, bucket, path) {
+async function insertWithCleanup(table, column, record, bucket, kind, path, provider) {
   const result = await supabase.from(table).insert(record);
   if (!result.error) return;
   let existing;
@@ -61,7 +59,7 @@ async function insertWithCleanup(table, column, record, bucket, path) {
   }
   if (existing) throw new Error('The upload may have succeeded. Check before trying again.');
   try {
-    await removeObject(bucket, path);
+    await storage.removeUnregistered(bucket, kind, path, provider);
   } catch (error) {
     throw new Error(`Saving failed and the uploaded copy could not be removed: ${error.message}`);
   }
@@ -79,12 +77,12 @@ export async function sendMessage(user, bandId, text, file) {
   validateFile(file);
   const type = attachmentType(file.name);
   const path = `${bandId}/${user.id}/${crypto.randomUUID().replaceAll('-', '')}.${type.extension}`;
-  checked(await supabase.storage.from('chat-photos').upload(path, file, { contentType: type.contentType }));
+  const provider = await storage.upload('chat-photos', 'chat', path, file, type.contentType);
   await insertWithCleanup('band_messages', 'image_path', {
     band_id: bandId, sender_id: user.id, sender_email: user.email || 'Band member',
     body: body || (type.kind === 'photo' ? 'Photo' : 'Attachment'),
-    image_path: path, attachment_name: file.name, attachment_kind: type.kind
-  }, 'chat-photos', path);
+    image_path: path, image_storage_provider: provider, attachment_name: file.name, attachment_kind: type.kind
+  }, 'chat-photos', 'chat', path, provider);
 }
 
 export async function pinMessage(id, pinned) {
@@ -94,7 +92,7 @@ export async function pinMessage(id, pinned) {
 export async function deleteMessage(message, userId, bandId) {
   if (message.image_path) {
     checked(await supabase.rpc('finalize_chat_photo_delete', { p_message_id: message.id, p_check_only: true }));
-    await removeObject('chat-photos', message.image_path);
+    await storage.removeRegistered('chat-photos', message.image_path, message.image_storage_provider, { messageId: message.id });
     checked(await supabase.rpc('finalize_chat_photo_delete', { p_message_id: message.id, p_check_only: false }));
   } else {
     const rows = checked(await supabase.from('band_messages').delete().eq('id', message.id).eq('band_id', bandId).eq('sender_id', userId).select('id'));
@@ -115,30 +113,23 @@ export async function addEvent(bandId, title, startsAt, location) {
 }
 
 export async function files(bandId, category) {
-  return checked(await supabase.from('band_files').select('id,storage_path,file_name,category,created_at')
+  return checked(await supabase.from('band_files').select('id,storage_path,storage_provider,file_name,category,created_at')
     .eq('band_id', bandId).eq('category', category).order('created_at', { ascending: false }).limit(200));
 }
 
 export async function uploadFile(user, bandId, category, file) {
   validateFile(file);
   const path = `${bandId}/${user.id}/${crypto.randomUUID().replaceAll('-', '')}/${file.name}`;
-  checked(await supabase.storage.from('band-files').upload(path, file, { contentType: file.type || 'application/octet-stream' }));
+  const provider = await storage.upload('band-files', 'vault', path, file, file.type || 'application/octet-stream');
   await insertWithCleanup('band_files', 'storage_path', {
-    band_id: bandId, storage_path: path, file_name: file.name, category, uploaded_by: user.id
-  }, 'band-files', path);
+    band_id: bandId, storage_path: path, storage_provider: provider, file_name: file.name, category, uploaded_by: user.id
+  }, 'band-files', 'vault', path, provider);
 }
 
 export async function deleteFile(file) {
   checked(await supabase.rpc('finalize_band_file_delete', { p_file_id: file.id, p_check_only: true }));
-  await removeObject('band-files', file.storage_path);
+  await storage.removeRegistered('band-files', file.storage_path, file.storage_provider, { fileId: file.id });
   checked(await supabase.rpc('finalize_band_file_delete', { p_file_id: file.id, p_check_only: false }));
 }
 
-export async function signedUrl(bucket, path, download = false) {
-  const data = checked(await supabase.storage.from(bucket).createSignedUrl(path, 3600, download ? { download } : undefined));
-  const url = new URL(data.signedUrl);
-  if (url.protocol !== 'https:' || url.hostname !== 'pibgazoibrdhwnotdazd.supabase.co'
-    || !url.pathname.startsWith(`/storage/v1/object/sign/${bucket}/`))
-    throw new Error('The file link returned by the server is invalid.');
-  return url.href;
-}
+export const signedUrl = (bucket, path, provider, download = false) => storage.signedUrl(bucket, path, provider, download);

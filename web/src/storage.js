@@ -1,0 +1,110 @@
+const SUPABASE_HOST = 'pibgazoibrdhwnotdazd.supabase.co';
+
+function trustedUrl(value, provider, bucket) {
+  let url;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new Error('The storage service returned an invalid file link.');
+  }
+  const trusted = provider === 'supabase'
+    ? url.hostname === SUPABASE_HOST && url.pathname.startsWith(`/storage/v1/object/sign/${bucket}/`)
+    : provider === 'backblaze' && url.hostname.endsWith('.backblazeb2.com');
+  if (url.protocol !== 'https:' || url.username || url.password || !trusted)
+    throw new Error('The storage service returned an invalid file link.');
+  return url.href;
+}
+
+function isQuotaError(error) {
+  return [error?.code, error?.error, error?.message].some(value =>
+    typeof value === 'string' && /exceed_storage_size_quota|storage quota exceeded|exceeded the storage quota|quota exceeded/i.test(value));
+}
+
+export function createStorage(supabase, fetchFile = fetch) {
+  async function invoke(body) {
+    const { data, error } = await supabase.functions.invoke('backblaze-storage', { body });
+    if (error) {
+      if (error.context instanceof Response) {
+        const responseBody = await error.context.text();
+        try {
+          const parsed = JSON.parse(responseBody);
+          if (typeof parsed.error === 'string') throw new Error(parsed.error);
+        } catch (parseError) {
+          if (!(parseError instanceof SyntaxError)) throw parseError;
+        }
+        throw new Error(`Storage service request failed (${error.context.status}): ${responseBody || error.message}`);
+      }
+      throw new Error(error.message);
+    }
+    if (!data || typeof data !== 'object') throw new Error('The storage service returned an invalid response.');
+    return data;
+  }
+
+  async function prepare(kind, path, file, contentType, forceBackblaze = false) {
+    const result = await invoke({ action: 'prepare-upload', kind, path, contentType, sizeBytes: file.size, forceBackblaze });
+    if (result.provider === 'supabase') return result;
+    if (result.provider !== 'backblaze' || typeof result.uploadUrl !== 'string')
+      throw new Error('The storage service returned an invalid upload target.');
+    return { provider: 'backblaze', uploadUrl: trustedUrl(result.uploadUrl, 'backblaze') };
+  }
+
+  async function uploadBackblaze(target, file, contentType) {
+    let response;
+    try {
+      response = await fetchFile(target.uploadUrl, { method: 'PUT', headers: { 'Content-Type': contentType }, body: file });
+    } catch (error) {
+      throw new Error(`Could not upload to Backblaze. Check the bucket's browser access (CORS) settings: ${error.message}`);
+    }
+    if (!response.ok) throw new Error(`Backblaze upload failed (${response.status}): ${await response.text()}`);
+    return 'backblaze';
+  }
+
+  async function removeBackblaze(body) {
+    const result = await invoke(body);
+    if (result.deleted !== true) throw new Error('Backblaze did not confirm the file was removed.');
+  }
+
+  return {
+    async upload(bucket, kind, path, file, contentType) {
+      let target = await prepare(kind, path, file, contentType);
+      if (target.provider === 'backblaze') return uploadBackblaze(target, file, contentType);
+      const { error } = await supabase.storage.from(bucket).upload(path, file, { contentType });
+      if (!error) return 'supabase';
+      if (!isQuotaError(error)) throw new Error(error.message);
+      target = await prepare(kind, path, file, contentType, true);
+      if (target.provider !== 'backblaze') throw new Error('The storage service did not activate Backblaze.');
+      return uploadBackblaze(target, file, contentType);
+    },
+
+    async removeUnregistered(bucket, kind, path, provider) {
+      if (provider === 'backblaze') {
+        await removeBackblaze({ action: 'delete-unregistered-object', kind, path });
+      } else if (provider === 'supabase') {
+        const { error } = await supabase.storage.from(bucket).remove([path]);
+        if (error) throw new Error(error.message);
+      } else throw new Error('The saved storage provider is invalid.');
+    },
+
+    async removeRegistered(bucket, path, provider, id) {
+      if (provider === 'backblaze') {
+        await removeBackblaze({ action: 'delete-object', ...id });
+      } else if (provider === 'supabase') {
+        const { error } = await supabase.storage.from(bucket).remove([path]);
+        if (error) throw new Error(error.message);
+      } else throw new Error('The saved storage provider is invalid.');
+    },
+
+    async signedUrl(bucket, path, provider, download = false) {
+      if (provider === 'backblaze') {
+        const kind = bucket === 'band-files' ? 'vault' : bucket === 'chat-photos' ? 'chat' : null;
+        if (!kind) throw new Error('The storage bucket is invalid.');
+        const result = await invoke({ action: 'create-download-url', kind, path });
+        return trustedUrl(result.url, provider, bucket);
+      }
+      if (provider !== 'supabase') throw new Error('The saved storage provider is invalid.');
+      const { data, error } = await supabase.storage.from(bucket).createSignedUrl(path, 3600, download ? { download } : undefined);
+      if (error) throw new Error(error.message);
+      return trustedUrl(data.signedUrl, provider, bucket);
+    }
+  };
+}

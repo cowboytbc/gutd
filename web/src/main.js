@@ -183,16 +183,37 @@ function whenVisible(node, observer, load) {
   node._loadVisible = load;
   observer.observe(node);
 }
-function storedUrl(bucket, path, download = false) {
-  const key = `${bucket}:${path}:${download}`;
+function storedUrl(bucket, path, provider, download = false) {
+  const key = `${bucket}:${provider}:${path}:${download}`;
   const cached = state.signed.get(key);
   if (cached && cached.expires > Date.now()) return cached.promise;
-  const promise = api.signedUrl(bucket, path, download).catch(error => {
+  const promise = api.signedUrl(bucket, path, provider, download).catch(error => {
     state.signed.delete(key);
     throw error;
   });
   state.signed.set(key, { promise, expires: Date.now() + 45 * 60 * 1000 });
   return promise;
+}
+
+function configureDownload(link, url, provider, fileName) {
+  link.href = url;
+  link.download = fileName;
+  if (provider !== 'backblaze') return;
+  link.addEventListener('click', async event => {
+    event.preventDefault();
+    try {
+      const response = await fetch(url);
+      if (!response.ok) throw new Error(`Download failed (${response.status}).`);
+      const objectUrl = URL.createObjectURL(await response.blob());
+      const download = element('a');
+      download.href = objectUrl;
+      download.download = fileName;
+      download.click();
+      setTimeout(() => URL.revokeObjectURL(objectUrl), 60000);
+    } catch (error) {
+      status(`Could not download file: ${error.message}`);
+    }
+  });
 }
 
 async function loadChat(force = false) {
@@ -239,7 +260,7 @@ function renderMessage(row, generation) {
   if (row.image_path) {
     const attachment = element('div', 'Loading attachment...', 'muted');
     card.append(attachment);
-    whenVisible(attachment, chatObserver, () => storedUrl('chat-photos', row.image_path).then(url => {
+    whenVisible(attachment, chatObserver, () => storedUrl('chat-photos', row.image_path, row.image_storage_provider).then(url => {
       if (generation !== state.generation || !attachment.isConnected) return;
       const kind = row.attachment_kind || 'photo';
       if (kind === 'photo') {
@@ -257,8 +278,11 @@ function renderMessage(row, generation) {
       }
       const download = element('a', 'Download');
       download.target = '_blank'; download.rel = 'noopener noreferrer';
-      storedUrl('chat-photos', row.image_path, row.attachment_name || 'attachment').then(link => {
-        if (generation === state.generation && attachment.isConnected) { download.href = link; attachment.append(download); }
+      storedUrl('chat-photos', row.image_path, row.image_storage_provider, row.attachment_name || 'attachment').then(link => {
+        if (generation === state.generation && attachment.isConnected) {
+          configureDownload(download, link, row.image_storage_provider, row.attachment_name || 'attachment');
+          attachment.append(download);
+        }
       }).catch(error => { if (attachment.isConnected) attachment.append(element('p', `Download unavailable: ${error.message}`, 'muted')); });
     }).catch(error => { if (attachment.isConnected) attachment.textContent = `Attachment unavailable: ${error.message}`; }));
   }
@@ -368,11 +392,14 @@ async function loadFiles() {
       await api.deleteFile(row); await loadFiles(); status('File deleted.');
     }));
     card.append(actions); list.append(card);
-    whenVisible(card, vaultObserver, () => Promise.all([storedUrl('band-files', row.storage_path), storedUrl('band-files', row.storage_path, row.file_name)]).then(([url, downloadUrl]) => {
+    whenVisible(card, vaultObserver, () => Promise.all([
+      storedUrl('band-files', row.storage_path, row.storage_provider),
+      storedUrl('band-files', row.storage_path, row.storage_provider, row.file_name)
+    ]).then(([url, downloadUrl]) => {
       if (generation !== state.generation || !card.isConnected) return;
       const image = card.querySelector('img');
       if (image) image.src = url;
-      download.href = downloadUrl;
+      configureDownload(download, downloadUrl, row.storage_provider, row.file_name);
       download.removeAttribute('aria-disabled');
     }).catch(error => { if (card.isConnected) card.append(element('p', `File links unavailable: ${error.message}`, 'muted')); }));
   }
@@ -390,11 +417,14 @@ async function openVaultFile(file) {
   if (!viewer.open) viewer.showModal();
   try {
     const [url, downloadUrl] = await Promise.all([
-      storedUrl('band-files', file.storage_path),
-      storedUrl('band-files', file.storage_path, file.file_name)
+      storedUrl('band-files', file.storage_path, file.storage_provider),
+      storedUrl('band-files', file.storage_path, file.storage_provider, file.file_name)
     ]);
     if (!viewer.open || currentViewer !== viewerGeneration || generation !== state.generation) return;
-    $('viewer-download').href = downloadUrl;
+    const download = $('viewer-download');
+    const replacement = download.cloneNode(true);
+    download.replaceWith(replacement);
+    configureDownload(replacement, downloadUrl, file.storage_provider, file.file_name);
     const kind = previewKind(file.file_name);
     if (!kind) {
       $('viewer-status').textContent = 'This file type cannot be previewed in the browser. Download it to open it.';
