@@ -83,12 +83,13 @@
                 <CollectionView.ItemTemplate>
                     <DataTemplate x:DataType="models:BandEvent">
                         <Border Margin="0,4" Padding="14" Stroke="{StaticResource BorderSubtle}" StrokeShape="RoundRectangle 12" BackgroundColor="{StaticResource Surface}">
-                            <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
+                            <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
                                 <Label Text="{Binding StartsAt, StringFormat='{0:h:mm tt}'}" TextColor="{StaticResource Steel}" VerticalOptions="Center" />
                                 <VerticalStackLayout Grid.Column="1" Spacing="3">
                                     <Label Text="{Binding Title}" FontAttributes="Bold" TextColor="White" />
                                     <Label Text="{Binding Location}" TextColor="{StaticResource TextSecondary}" />
                                 </VerticalStackLayout>
+                                <Button Grid.Column="2" Text="Delete" Clicked="OnDeleteEvent" />
                             </Grid>
                         </Border>
                     </DataTemplate>
@@ -177,13 +178,15 @@
             </CollectionView>
         </Grid>
 
-        <Grid x:Name="FilesPanel" Grid.Row="1" RowDefinitions="Auto,Auto,*" RowSpacing="10" IsVisible="False">
-            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+        <Grid x:Name="FilesPanel" Grid.Row="1" RowDefinitions="Auto,Auto,Auto,*" RowSpacing="10" IsVisible="False">
+            <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
                 <Picker x:Name="LibraryCategoryPicker" Title="Category" TextColor="White" VerticalOptions="Center" SelectedIndexChanged="OnLibraryCategoryChanged" />
                 <Button x:Name="UploadFileButton" Grid.Column="1" Text="Upload" VerticalOptions="Center" Clicked="OnUploadFile" BackgroundColor="{StaticResource Steel}" TextColor="{StaticResource AppBackground}" />
+                <Button x:Name="UploadFolderButton" Grid.Column="2" Text="Upload folder" IsVisible="False" Clicked="OnUploadFolder" />
             </Grid>
-            <Label x:Name="FilesStatusLabel" Grid.Row="1" TextColor="{StaticResource TextSecondary}" />
-            <CollectionView x:Name="FilesView" Grid.Row="2">
+            <Picker x:Name="RecordingFolderPicker" Grid.Row="1" Title="Recording folder" IsVisible="False" TextColor="White" SelectedIndexChanged="OnRecordingFolderChanged" />
+            <Label x:Name="FilesStatusLabel" Grid.Row="2" TextColor="{StaticResource TextSecondary}" />
+            <CollectionView x:Name="FilesView" Grid.Row="3">
                 <CollectionView.ItemTemplate>
                     <DataTemplate x:DataType="models:BandFile">
                         <Border Margin="0,4" Padding="14" Stroke="{StaticResource BorderSubtle}" StrokeShape="RoundRectangle 12" BackgroundColor="{StaticResource Surface}">
@@ -206,6 +209,7 @@
                                 </Border>
                                 <VerticalStackLayout Grid.Column="1" Spacing="4" VerticalOptions="Center">
                                     <Label Text="{Binding FileName}" FontAttributes="Bold" TextColor="White" LineBreakMode="TailTruncation" />
+                                    <Label Text="{Binding FolderPath}" TextColor="{StaticResource TextSecondary}" LineBreakMode="TailTruncation" />
                                     <Label Text="{Binding Category}" TextColor="{StaticResource Steel}" />
                                     <Label Text="{Binding CreatedAt, StringFormat='Added {0:MMM d, yyyy}'}" TextColor="{StaticResource TextSecondary}" />
                                 </VerticalStackLayout>

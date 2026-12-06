@@ -1,18 +1,25 @@
 import {
   DeleteObjectCommand,
+  AbortMultipartUploadCommand,
+  CompleteMultipartUploadCommand,
+  CreateMultipartUploadCommand,
   GetObjectCommand,
+  ListPartsCommand,
   PutObjectCommand,
+  UploadPartCommand,
   S3Client,
 } from "npm:@aws-sdk/client-s3@3";
 import { getSignedUrl } from "npm:@aws-sdk/s3-request-presigner@3";
 import { createClient, type SupabaseClient, type User } from "npm:@supabase/supabase-js@2";
+import { multipartPartSize, validPart } from "./multipart.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, apikey, content-type",
   "Access-Control-Allow-Methods": "POST, OPTIONS",
 };
-const MAX_FILE_SIZE = 50 * 1024 * 1024;
+const SUPABASE_FILE_SIZE_LIMIT = 50 * 1024 * 1024;
+const MAX_FILE_SIZE = 10_000_000_000_000;
 const DEFAULT_STORAGE_LIMIT_BYTES = 1_000_000_000;
 const CHAT_CONTENT_TYPES = new Set([
   "image/jpeg", "image/png", "image/gif", "image/webp", "image/bmp", "image/heic", "image/heif",
@@ -38,6 +45,8 @@ type RequestPayload = {
   fileId?: unknown;
   messageId?: unknown;
   userId?: unknown;
+  sessionId?: unknown;
+  partNumber?: unknown;
 };
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -107,6 +116,8 @@ function getB2Configuration(): { client: S3Client; bucket: string } {
     endpoint,
     region,
     forcePathStyle: true,
+    requestChecksumCalculation: "WHEN_REQUIRED",
+    responseChecksumValidation: "WHEN_REQUIRED",
     credentials: { accessKeyId, secretAccessKey },
   });
   return { client: cachedS3Client, bucket };
@@ -140,14 +151,14 @@ async function validateUpload(
   contentType: string,
   sizeBytes: number,
 ): Promise<void> {
-  if (!safePath(path) || !Number.isSafeInteger(sizeBytes) || sizeBytes < 1 || sizeBytes > MAX_FILE_SIZE) {
-    throw new RequestError("Choose a valid file no larger than 50 MB.", 400);
+  if (!safePath(path) || !Number.isSafeInteger(sizeBytes) || sizeBytes < 0 || sizeBytes > MAX_FILE_SIZE) {
+    throw new RequestError("Choose a valid file no larger than 10 TB.", 400);
   }
 
   const parts = path.split("/");
   const normalizedContentType = contentType.split(";")[0].trim().toLowerCase();
   if (kind === "avatar") {
-    if (path !== `${user.id}/avatar`
+    if (sizeBytes < 1 || sizeBytes > SUPABASE_FILE_SIZE_LIMIT || path !== `${user.id}/avatar`
       || !["image/jpeg", "image/png", "image/webp"].includes(normalizedContentType)) {
       throw new RequestError("The profile picture upload is invalid.", 400);
     }
@@ -215,6 +226,30 @@ async function prepareUpload(
   const sizeBytes = typeof payload.sizeBytes === "number" ? payload.sizeBytes : Number.NaN;
   await validateUpload(supabase, user, kind, path, contentType, sizeBytes);
 
+  if (sizeBytes > SUPABASE_FILE_SIZE_LIMIT) {
+    const { client, bucket } = getB2Configuration();
+    const partSize = multipartPartSize(sizeBytes);
+    const { UploadId } = await client.send(new CreateMultipartUploadCommand({
+      Bucket: bucket, Key: path, ContentType: contentType,
+    }));
+    if (!UploadId) throw new RequestError("Backblaze did not start the upload.", 503);
+    const sessionId = crypto.randomUUID();
+    const { error } = await admin.from("band_multipart_uploads").insert({
+      id: sessionId, user_id: user.id, band_id: path.split("/")[0],
+      object_path: path, upload_id: UploadId, size_bytes: sizeBytes, part_size: partSize,
+    });
+    if (error) {
+      try {
+        await client.send(new AbortMultipartUploadCommand({ Bucket: bucket, Key: path, UploadId }));
+      } catch (abortError) {
+        console.error("Could not abort unregistered multipart upload:", abortError);
+      }
+      console.error("Could not register multipart upload:", error.message);
+      throw new RequestError("Could not start the large upload. Check the storage setup.", 503);
+    }
+    return jsonResponse({ provider: "backblaze", multipart: true, sessionId, partSize });
+  }
+
   const storageLimit = Number(Deno.env.get("SUPABASE_STORAGE_LIMIT_BYTES") ?? DEFAULT_STORAGE_LIMIT_BYTES);
   if (!Number.isSafeInteger(storageLimit) || storageLimit < 1) {
     throw new RequestError("The Supabase storage limit is not configured correctly.", 503);
@@ -237,6 +272,67 @@ async function prepareUpload(
     uploadUrl: await createUploadUrl(path, contentType, sizeBytes),
     expiresIn: 300,
   });
+}
+
+async function multipartSession(admin: SupabaseClient, supabase: SupabaseClient, user: User, payload: RequestPayload) {
+  const sessionId = requireString(payload.sessionId, "An upload session");
+  if (!isUuid(sessionId)) throw new RequestError("The upload session is invalid.", 400);
+  const { data, error } = await admin.from("band_multipart_uploads")
+    .select("id,user_id,band_id,object_path,upload_id,size_bytes,part_size")
+    .eq("id", sessionId).eq("user_id", user.id).maybeSingle();
+  if (error) throw new RequestError("Could not verify the upload session.", 503);
+  if (!data) throw new RequestError("The upload session is unavailable.", 404);
+  await requireBandMembership(supabase, user, data.band_id);
+  return data;
+}
+
+async function multipartAction(admin: SupabaseClient, supabase: SupabaseClient, user: User, payload: RequestPayload): Promise<Response> {
+  const session = await multipartSession(admin, supabase, user, payload);
+  const { client, bucket } = getB2Configuration();
+  const size = Number(session.size_bytes);
+  const partSize = Number(session.part_size);
+  const partCount = Math.ceil(size / partSize);
+  if (payload.action === "multipart-part") {
+    const partNumber = payload.partNumber;
+    if (typeof partNumber !== "number" || !Number.isInteger(partNumber) || partNumber < 1 || partNumber > partCount) {
+      throw new RequestError("The upload part is invalid.", 400);
+    }
+    const length = Math.min(partSize, size - (partNumber - 1) * partSize);
+    const url = await getSignedUrl(client, new UploadPartCommand({
+      Bucket: bucket, Key: session.object_path, UploadId: session.upload_id,
+      PartNumber: partNumber, ContentLength: length,
+    }), { expiresIn: 3600 });
+    return jsonResponse({ url });
+  }
+  if (payload.action === "multipart-abort") {
+    await client.send(new AbortMultipartUploadCommand({
+      Bucket: bucket, Key: session.object_path, UploadId: session.upload_id,
+    }));
+  } else {
+    const parts: { ETag: string; PartNumber: number }[] = [];
+    let marker: string | undefined;
+    do {
+      const page = await client.send(new ListPartsCommand({
+        Bucket: bucket, Key: session.object_path, UploadId: session.upload_id, PartNumberMarker: marker,
+      }));
+      for (const part of page.Parts ?? []) {
+        const number = parts.length + 1;
+        if (!validPart(size, partSize, number, part) || !part.ETag) {
+          throw new RequestError("The uploaded parts are incomplete or have invalid sizes.", 400);
+        }
+        parts.push({ ETag: part.ETag, PartNumber: number });
+      }
+      marker = page.IsTruncated ? page.NextPartNumberMarker : undefined;
+      if (page.IsTruncated && !marker) throw new RequestError("Could not list all upload parts.", 503);
+    } while (marker);
+    if (parts.length !== partCount) throw new RequestError("The uploaded parts are incomplete.", 400);
+    await client.send(new CompleteMultipartUploadCommand({
+      Bucket: bucket, Key: session.object_path, UploadId: session.upload_id, MultipartUpload: { Parts: parts },
+    }));
+  }
+  const { error } = await admin.from("band_multipart_uploads").delete().eq("id", session.id);
+  if (error) console.error("Could not remove finished multipart session:", error.message);
+  return jsonResponse(payload.action === "multipart-abort" ? { aborted: true } : { completed: true });
 }
 
 async function createAuthorizedDownloadUrl(
@@ -400,6 +496,10 @@ Deno.serve(async (request: Request) => {
     switch (payload.action) {
       case "prepare-upload":
         return await prepareUpload(supabase, admin, userResult.user, payload);
+      case "multipart-part":
+      case "multipart-complete":
+      case "multipart-abort":
+        return await multipartAction(admin, supabase, userResult.user, payload);
       case "create-download-url":
         return await createAuthorizedDownloadUrl(supabase, payload);
       case "delete-object":

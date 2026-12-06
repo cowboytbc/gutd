@@ -15,6 +15,7 @@ public partial class FeaturePage : ContentPage
 	private readonly ObservableCollection<BandContact> _contacts = new();
 	private readonly ObservableCollection<BandFile> _files = new();
 	private readonly List<BandFile> _allFiles = new();
+	private readonly List<string> _recordingFolderPaths = new();
 	private readonly ObservableCollection<BandSong> _songs = new();
 	private readonly ObservableCollection<BandSetlistViewModel> _setlists = new();
 	private readonly ObservableCollection<BandEvent> _setlistShows = new();
@@ -339,13 +340,34 @@ public partial class FeaturePage : ContentPage
 			file.CanDelete = canDelete;
 		_allFiles.Clear();
 		_allFiles.AddRange(files);
+		UpdateRecordingFolderChoices();
+		UpdateVisibleFiles();
+	}
+
+	private void UpdateRecordingFolderChoices()
+	{
+		var selectedFolder = RecordingFolderPicker.SelectedIndex > 0 && RecordingFolderPicker.SelectedIndex <= _recordingFolderPaths.Count
+			? _recordingFolderPaths[RecordingFolderPicker.SelectedIndex - 1] : null;
+		_recordingFolderPaths.Clear();
+		_recordingFolderPaths.AddRange(_allFiles.Where(file => file.Category == "recording_sessions" && !string.IsNullOrEmpty(file.FolderPath))
+			.Select(file => file.FolderPath).Distinct(StringComparer.Ordinal).OrderBy(path => path, StringComparer.Ordinal));
+		RecordingFolderPicker.ItemsSource = new[] { "All folders" }.Concat(_recordingFolderPaths).ToArray();
+		RecordingFolderPicker.SelectedIndex = selectedFolder is null ? 0 : Math.Max(0, _recordingFolderPaths.IndexOf(selectedFolder) + 1);
 		UpdateVisibleFiles();
 	}
 
 	private void OnLibraryCategoryChanged(object? sender, EventArgs e)
 	{
+		var isRecordings = LibraryCategoryPicker.SelectedIndex >= 0
+			&& LibraryCategories[LibraryCategoryPicker.SelectedIndex].Value == "recording_sessions";
+#if WINDOWS
+		UploadFolderButton.IsVisible = isRecordings;
+#endif
+		RecordingFolderPicker.IsVisible = isRecordings;
 		UpdateVisibleFiles();
 	}
+
+	private void OnRecordingFolderChanged(object? sender, EventArgs e) => UpdateVisibleFiles();
 
 	private void UpdateVisibleFiles()
 	{
@@ -353,8 +375,12 @@ public partial class FeaturePage : ContentPage
 			return;
 
 		var category = LibraryCategories[LibraryCategoryPicker.SelectedIndex].Value;
+		var selectedIndex = RecordingFolderPicker.SelectedIndex;
+		var folder = category == "recording_sessions" && selectedIndex > 0 && selectedIndex <= _recordingFolderPaths.Count
+			? _recordingFolderPaths[selectedIndex - 1] : null;
 		_files.Clear();
-		foreach (var file in _allFiles.Where(file => string.Equals(file.Category, category, StringComparison.OrdinalIgnoreCase)))
+		foreach (var file in _allFiles.Where(file => string.Equals(file.Category, category, StringComparison.OrdinalIgnoreCase)
+			&& (folder is null || file.FolderPath == folder)))
 			_files.Add(file);
 	}
 
@@ -575,6 +601,38 @@ public partial class FeaturePage : ContentPage
 		}
 	}
 
+	private async void OnDeleteEvent(object? sender, EventArgs e)
+	{
+		if (sender is not Button { BindingContext: BandEvent item } button)
+			return;
+		if (!await DisplayAlertAsync("Delete event?", $"Delete {item.Title} for the whole band?", "Delete", "Cancel"))
+			return;
+		button.IsEnabled = false;
+		try
+		{
+			await _backend.DeleteEventAsync(item.Id);
+			_events.Remove(item);
+			RenderCalendar();
+		}
+		catch (Exception ex)
+		{
+			await DisplayAlertAsync("Could not delete event", ex.Message, "OK");
+			return;
+		}
+		finally
+		{
+			button.IsEnabled = true;
+		}
+		try
+		{
+			await RefreshEventRemindersAsync();
+		}
+		catch (Exception ex)
+		{
+			await DisplayAlertAsync("Event deleted, reminders unavailable", ex.Message, "OK");
+		}
+	}
+
 	private async void OnAddShow(object? sender, EventArgs e)
 	{
 		var title = ShowTitleEntry.Text?.Trim() ?? string.Empty;
@@ -682,6 +740,78 @@ public partial class FeaturePage : ContentPage
 		}
 	}
 
+	private async void OnUploadFolder(object? sender, EventArgs e)
+	{
+#if WINDOWS
+		var uploaded = 0;
+		UploadFolderButton.IsEnabled = false;
+		UploadFileButton.IsEnabled = false;
+		LibraryCategoryPicker.IsEnabled = false;
+		try
+		{
+			var window = Application.Current?.Windows.FirstOrDefault()?.Handler?.PlatformView as Microsoft.UI.Xaml.Window
+				?? throw new InvalidOperationException("The app window is not available.");
+			var picker = new Windows.Storage.Pickers.FolderPicker();
+			picker.FileTypeFilter.Add("*");
+			WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(window));
+			var folder = await picker.PickSingleFolderAsync();
+			if (folder is null)
+				return;
+			var paths = new List<string>();
+			var pending = new Stack<string>();
+			pending.Push(folder.Path);
+			while (pending.Count > 0)
+			{
+				foreach (var entry in Directory.EnumerateFileSystemEntries(pending.Pop()))
+				{
+					var attributes = File.GetAttributes(entry);
+					var isDirectory = (attributes & FileAttributes.Directory) != 0;
+					FileSystemInfo info = isDirectory ? new DirectoryInfo(entry) : new FileInfo(entry);
+					if ((attributes & FileAttributes.ReparsePoint) != 0 && info.LinkTarget is not null)
+						throw new InvalidOperationException($"The folder contains a link that cannot be uploaded: {entry}");
+					if (isDirectory)
+						pending.Push(entry);
+					else
+						paths.Add(entry);
+				}
+			}
+			if (paths.Count == 0)
+				throw new InvalidOperationException("The selected folder has no files.");
+			paths.Sort(StringComparer.OrdinalIgnoreCase);
+			foreach (var path in paths)
+			{
+				FilesStatusLabel.Text = $"Uploading {uploaded + 1} of {paths.Count}: {Path.GetFileName(path)}";
+				var directory = Path.GetRelativePath(folder.Path, Path.GetDirectoryName(path)!);
+				var folderPath = directory == "." ? folder.Name : $"{folder.Name}/{directory.Replace('\\', '/')}";
+				var pickedFile = await Windows.Storage.StorageFile.GetFileFromPathAsync(path);
+				await using var stream = File.OpenRead(path);
+				await _backend.UploadBandFileAsync(stream, Path.GetFileName(path), pickedFile.ContentType, "recording_sessions", folderPath);
+				uploaded++;
+			}
+			await LoadFilesAsync();
+			FilesStatusLabel.Text = $"Uploaded {uploaded} files.";
+		}
+		catch (Exception ex)
+		{
+			FilesStatusLabel.Text = $"{uploaded} files uploaded. Could not finish the folder: {ex.Message}";
+			await DisplayAlertAsync("Could not upload folder", FilesStatusLabel.Text, "OK");
+			if (uploaded > 0)
+			{
+				try { await LoadFilesAsync(); }
+				catch (Exception refreshException) { FilesStatusLabel.Text += $" Could not refresh files: {refreshException.Message}"; }
+			}
+		}
+		finally
+		{
+			UploadFolderButton.IsEnabled = true;
+			UploadFileButton.IsEnabled = true;
+			LibraryCategoryPicker.IsEnabled = true;
+		}
+#else
+		await DisplayAlertAsync("Folder upload unavailable", "Folder uploads are currently available on Windows and the website.", "OK");
+#endif
+	}
+
 	private async void OnFilePreviewTapped(object? sender, TappedEventArgs e)
 	{
 		if (sender is Border { BindingContext: BandFile { Category: "photos" } file })
@@ -761,6 +891,7 @@ public partial class FeaturePage : ContentPage
 			await _backend.DeleteBandFileAsync(file);
 			_allFiles.Remove(file);
 			_videoPreviews.Remove(file.Id);
+			UpdateRecordingFolderChoices();
 			UpdateVisibleFiles();
 			FilesStatusLabel.Text = $"Deleted {file.FileName}.";
 		}

@@ -308,7 +308,7 @@
                                         <Button Text="Download" IsVisible="{Binding HasOtherAttachment}" Clicked="OnDownloadChatAttachment"
                                                 HorizontalOptions="Start" />
                                         <Button Text="Delete"
-                                                IsVisible="{Binding IsOwnMessage}"
+                                                IsVisible="{Binding CanDelete}"
                                                 Clicked="OnDeleteMessage"
                                                 HorizontalOptions="End"
                                                 Padding="6,2"

@@ -29,8 +29,12 @@ The app uses the project's publishable key in `SupabaseSettings.cs`. Publishable
 
 For an existing database, run [`message_deletion_setup.sql`](./message_deletion_setup.sql) to allow members to delete only their own chat messages. The policy is included in `schema.sql` for new databases.
 
+Run [`calendar_deletion_setup.sql`](./calendar_deletion_setup.sql) after the event-reminder and chat-attachment setup scripts to allow approved band members to delete calendar events and MANAGER calendar-reminder messages. Deleting an event cancels its pending shared reminders; previously posted messages can be deleted separately.
+
 Run [`chat_photos_setup.sql`](./chat_photos_setup.sql) for both new and existing databases before using chat photos. It adds a private photo bucket and the policies needed to remove a photo when its sender deletes the message. Photos remain separate from the Vault.
 
-Run [`chat_attachments_setup.sql`](./chat_attachments_setup.sql) after `chat_photos_setup.sql` to enable chat video, audio, and document attachments. Existing photos remain available; files stay private and separate from the Vault. The 50 MB per-file limit matches Supabase's free-plan limit.
+Run [`chat_attachments_setup.sql`](./chat_attachments_setup.sql) after `chat_photos_setup.sql` to enable chat video, audio, and document attachments. Existing photos remain available; files stay private and separate from the Vault.
+
+For recording folder imports and files over 50 MiB, run [`recording_folders_setup.sql`](./recording_folders_setup.sql) and [`large_uploads_setup.sql`](./large_uploads_setup.sql), then deploy the updated `backblaze-storage` function and updated clients. Backblaze must be configured as described above; files above 50 MiB use Backblaze multipart uploads directly, up to 10 TB. Configure a Backblaze lifecycle rule to cancel unfinished large uploads after an appropriate number of days, since interrupted uploads can otherwise incur storage charges. Do not configure a rule that deletes completed files. Empty directories are not retained; folder imports preserve nested file paths.
 
 The Gemini function uses the signed-in member's JWT and RLS-scoped reads. It sends only the band name, upcoming event titles/dates, and open task titles/statuses. It does not send contact details or document contents, does not store Gemini interactions, and cannot write to the workspace or perform external actions. Google's free Gemini tier may use submitted content to improve its products; see [Gemini API pricing](https://ai.google.dev/gemini-api/docs/pricing).

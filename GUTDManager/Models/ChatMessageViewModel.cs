@@ -6,6 +6,7 @@ public sealed class ChatMessageViewModel
 	public string SenderDisplayName { get; init; } = string.Empty;
 	public string? AvatarUrl { get; init; }
 	public bool IsOwnMessage { get; init; }
+	public bool CanDelete { get; init; }
 	public bool IsPinned { get; init; }
 	public string Body { get; init; } = string.Empty;
 	public string? ImagePath { get; init; }

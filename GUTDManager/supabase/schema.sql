@@ -242,6 +242,10 @@ create table public.band_files (
     file_name text not null,
     category text not null default 'music'
         check (category in ('photos', 'videos', 'music', 'recording_sessions', 'backing_tracks')),
+    folder_path text not null default ''
+        check (folder_path = '' or (category = 'recording_sessions'
+            and length(folder_path) <= 1024
+            and folder_path !~ '(^/|/$|//|\\|(^|/)\.{1,2}(/|$))')),
     uploaded_by uuid not null references auth.users(id) on delete cascade,
     created_at timestamptz not null default now()
 );
@@ -333,6 +337,16 @@ using (
     and image_path is null
 );
 
+create policy "Members can delete calendar reminders"
+on public.band_messages for delete to authenticated
+using (
+    public.is_band_member(band_id)
+    and sender_id is null
+    and sender_email = 'MANAGER'
+    and body like 'Calendar reminder: %'
+    and image_path is null
+);
+
 create policy "Members can read band files"
 on public.band_files for select to authenticated
 using (public.is_band_member(band_id));
@@ -382,6 +396,10 @@ begin
     end loop;
 end;
 $$;
+
+create policy "Members can delete calendar events"
+on public.band_events for delete to authenticated
+using (public.is_band_member(band_id) and event_type = 'event');
 
 create policy "Members can read setlist songs"
 on public.band_setlist_songs for select to authenticated

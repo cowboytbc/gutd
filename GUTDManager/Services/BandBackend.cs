@@ -15,6 +15,7 @@ public sealed class BandBackend
 {
 	private static readonly TimeSpan AuthenticationTimeout = TimeSpan.FromSeconds(20);
 	private static readonly HttpClient AvatarHttpClient = new();
+	private static readonly HttpClient LargeUploadHttpClient = new() { Timeout = TimeSpan.FromHours(1) };
 	private static readonly HttpClient ApiHttpClient = CreateApiHttpClient();
 	private static readonly string[] LibraryFileCategories =
 		["photos", "videos", "music", "recording_sessions", "backing_tracks"];
@@ -454,6 +455,19 @@ public sealed class BandBackend
 		});
 	}
 
+	public async Task DeleteEventAsync(Guid eventId)
+	{
+		var bandId = await GetCurrentBandIdAsync()
+			?? throw new InvalidOperationException("Create or join a band before deleting events.");
+		var result = await _client.From<BandEvent>()
+			.Filter("id", Supabase.Postgrest.Constants.Operator.Equals, eventId.ToString())
+			.Filter("band_id", Supabase.Postgrest.Constants.Operator.Equals, bandId.ToString())
+			.Filter("event_type", Supabase.Postgrest.Constants.Operator.Equals, "event")
+			.Delete();
+		if (result.Models.Count == 0)
+			throw new InvalidOperationException("The event was not deleted. It may no longer exist, or event deletion may not be enabled.");
+	}
+
 	public async Task CreateShowAsync(
 		string title,
 		DateTime startsAt,
@@ -736,26 +750,12 @@ public sealed class BandBackend
 			throw new InvalidOperationException("Choose a file with a name of at most 255 characters.");
 		var extension = Path.GetExtension(fileName).ToLowerInvariant();
 		var fileType = ChatAttachmentTypes.GetFileType(fileName);
-		const int maximumFileSize = 50 * 1024 * 1024;
-		await using var buffer = new MemoryStream();
-		var chunk = new byte[80 * 1024];
-		int bytesRead;
-		while ((bytesRead = await file.ReadAsync(chunk.AsMemory())) > 0)
-		{
-			if (buffer.Length + bytesRead > maximumFileSize)
-				throw new InvalidOperationException("Choose a file no larger than 50 MB.");
-			await buffer.WriteAsync(chunk.AsMemory(0, bytesRead));
-		}
-		if (buffer.Length == 0)
-			throw new InvalidOperationException("The selected file is empty.");
-
 		var objectPath = $"{bandId}/{userId}/{Guid.NewGuid():N}{extension}";
-		var storageProvider = await UploadWithFallbackAsync(
+		var storageProvider = await UploadFileStreamAsync(
 			"chat",
 			SupabaseSettings.ChatPhotosBucket,
 			objectPath,
-			buffer.GetBuffer(),
-			checked((int)buffer.Length),
+			file,
 			fileType.ContentType,
 			accessToken);
 
@@ -821,7 +821,7 @@ public sealed class BandBackend
 			});
 	}
 
-	public async Task DeleteOwnMessageAsync(long messageId)
+	public async Task DeleteMessageAsync(long messageId)
 	{
 		await InitializeAsync();
 		var user = _client.Auth.CurrentUser
@@ -832,11 +832,16 @@ public sealed class BandBackend
 		var existing = await _client.From<BandMessage>()
 			.Filter("id", Supabase.Postgrest.Constants.Operator.Equals, messageId.ToString())
 			.Filter("band_id", Supabase.Postgrest.Constants.Operator.Equals, bandId.ToString())
-			.Filter("sender_id", Supabase.Postgrest.Constants.Operator.Equals, userId)
 			.Limit(1)
 			.Get();
 		var message = existing.Models.FirstOrDefault()
 			?? throw new InvalidOperationException("The message no longer exists or cannot be deleted.");
+		var isOwn = message.SenderId == userId;
+		var isReminder = message.SenderId is null && message.SenderEmail == "MANAGER"
+			&& message.Body.StartsWith("Calendar reminder: ", StringComparison.Ordinal)
+			&& string.IsNullOrEmpty(message.ImagePath);
+		if (!isOwn && !isReminder)
+			throw new InvalidOperationException("You cannot delete this message.");
 		if (!string.IsNullOrWhiteSpace(message.ImagePath))
 		{
 			var accessToken = _client.Auth.CurrentSession?.AccessToken;
@@ -870,7 +875,6 @@ public sealed class BandBackend
 		var result = await _client.From<BandMessage>()
 			.Filter("id", Supabase.Postgrest.Constants.Operator.Equals, messageId.ToString())
 			.Filter("band_id", Supabase.Postgrest.Constants.Operator.Equals, bandId.ToString())
-			.Filter("sender_id", Supabase.Postgrest.Constants.Operator.Equals, userId)
 			.Delete();
 		if (result.Models.Count == 0)
 			throw new InvalidOperationException("The message was not deleted. It may no longer exist, or message deletion may not be enabled.");
@@ -880,12 +884,20 @@ public sealed class BandBackend
 	{
 		var bandId = await GetCurrentBandIdAsync()
 			?? throw new InvalidOperationException("Create or join a band to view files.");
-		var result = await _client.From<BandFile>()
-			.Filter("band_id", Supabase.Postgrest.Constants.Operator.Equals, bandId.ToString())
-			.Order("created_at", Supabase.Postgrest.Constants.Ordering.Descending)
-			.Limit(200)
-			.Get();
-		return result.Models;
+		const int pageSize = 200;
+		var files = new List<BandFile>();
+		while (true)
+		{
+			var result = await _client.From<BandFile>()
+				.Filter("band_id", Supabase.Postgrest.Constants.Operator.Equals, bandId.ToString())
+				.Order("created_at", Supabase.Postgrest.Constants.Ordering.Descending)
+				.Order("id", Supabase.Postgrest.Constants.Ordering.Descending)
+				.Range(files.Count, files.Count + pageSize - 1)
+				.Get();
+			files.AddRange(result.Models);
+			if (result.Models.Count < pageSize)
+				return files;
+		}
 	}
 
 	public async Task<bool> IsCurrentBandManagerAsync()
@@ -954,28 +966,18 @@ public sealed class BandBackend
 		}
 	}
 
-	public async Task<BandFile> UploadBandFileAsync(Stream file, string fileName, string contentType, string category)
+	public async Task<BandFile> UploadBandFileAsync(Stream file, string fileName, string contentType, string category, string folderPath = "")
 	{
 		if (string.IsNullOrWhiteSpace(fileName))
 			throw new ArgumentException("Choose a file with a name.", nameof(fileName));
 		if (!LibraryFileCategories.Contains(category, StringComparer.Ordinal))
 			throw new ArgumentException("Choose a valid library category.", nameof(category));
+		if (folderPath.Length > 1024 || folderPath.Contains('\\')
+			|| (folderPath.Length > 0 && (category != "recording_sessions"
+				|| folderPath.Split('/').Any(part => string.IsNullOrEmpty(part) || part is "." or ".."))))
+			throw new ArgumentException("The recording folder path is invalid.", nameof(folderPath));
 		if (string.IsNullOrWhiteSpace(contentType))
 			contentType = "application/octet-stream";
-
-		const int maximumFileSize = 50 * 1024 * 1024;
-		await using var buffer = new MemoryStream();
-		var chunk = new byte[80 * 1024];
-		int bytesRead;
-		while ((bytesRead = await file.ReadAsync(chunk.AsMemory(0, chunk.Length))) > 0)
-		{
-			if (buffer.Length + bytesRead > maximumFileSize)
-				throw new InvalidOperationException("Choose a file smaller than 50 MB.");
-			await buffer.WriteAsync(chunk.AsMemory(0, bytesRead));
-		}
-
-		if (buffer.Length == 0)
-			throw new InvalidOperationException("The selected file is empty.");
 
 		var user = _client.Auth.CurrentUser
 			?? throw new InvalidOperationException("Sign in before uploading a file.");
@@ -998,12 +1000,11 @@ public sealed class BandBackend
 		var parsedContentType = MediaTypeHeaderValue.TryParse(contentType, out var parsedType)
 			? parsedType.ToString()
 			: "application/octet-stream";
-		var storageProvider = await UploadWithFallbackAsync(
+		var storageProvider = await UploadFileStreamAsync(
 			"vault",
 			SupabaseSettings.BandFilesBucket,
 			objectPath,
-			buffer.GetBuffer(),
-			checked((int)buffer.Length),
+			file,
 			parsedContentType,
 			accessToken);
 
@@ -1014,6 +1015,7 @@ public sealed class BandBackend
 			StorageProvider = storageProvider,
 			FileName = safeFileName,
 			Category = category,
+			FolderPath = folderPath,
 			UploadedBy = userId,
 			CreatedAt = DateTime.UtcNow
 		};
@@ -1111,6 +1113,99 @@ public sealed class BandBackend
 			? signedUrl
 			: $"/storage/v1{(signedUrl.StartsWith("/", StringComparison.Ordinal) ? signedUrl : $"/{signedUrl}")}";
 		return $"{SupabaseSettings.Url}{storageRelativeUrl}";
+	}
+
+	private async Task<string> UploadFileStreamAsync(
+		string kind, string bucket, string path, Stream file, string contentType, string accessToken)
+	{
+		string? temporaryPath = null;
+		FileStream? temporaryFile = null;
+		try
+		{
+			Stream source = file;
+			if (!file.CanSeek)
+			{
+				temporaryPath = Path.Combine(FileSystem.CacheDirectory, $"upload-{Guid.NewGuid():N}.tmp");
+				temporaryFile = new FileStream(temporaryPath, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 81920, true);
+				await file.CopyToAsync(temporaryFile);
+				temporaryFile.Position = 0;
+				source = temporaryFile;
+			}
+			var size = source.Length - source.Position;
+			if (size < 0 || size > 10_000_000_000_000L)
+				throw new InvalidOperationException("Choose a valid file no larger than 10 TB.");
+			if (size <= 50 * 1024 * 1024)
+			{
+				await using var buffer = new MemoryStream();
+				await source.CopyToAsync(buffer);
+				return await UploadWithFallbackAsync(kind, bucket, path, buffer.GetBuffer(), checked((int)buffer.Length), contentType, accessToken);
+			}
+			return await UploadMultipartAsync(kind, path, source, size, contentType);
+		}
+		finally
+		{
+			if (temporaryFile is not null)
+				await temporaryFile.DisposeAsync();
+			if (temporaryPath is not null && File.Exists(temporaryPath))
+				File.Delete(temporaryPath);
+		}
+	}
+
+	private async Task<string> UploadMultipartAsync(string kind, string path, Stream source, long size, string contentType)
+	{
+		using var preparation = await InvokeBackblazeStorageAsync(new { action = "prepare-upload", kind, path, contentType, sizeBytes = size });
+		var target = preparation.RootElement;
+		if (!target.TryGetProperty("provider", out var provider) || provider.GetString() != "backblaze"
+			|| !target.TryGetProperty("multipart", out var multipart) || multipart.ValueKind != JsonValueKind.True
+			|| !target.TryGetProperty("sessionId", out var sessionElement)
+			|| !Guid.TryParse(sessionElement.GetString(), out var sessionId)
+			|| !target.TryGetProperty("partSize", out var partElement) || !partElement.TryGetInt64(out var partSize)
+			|| partSize < 5_000_000)
+			throw new InvalidOperationException("The storage service returned an invalid large-upload session.");
+
+		try
+		{
+			for (long offset = 0, number = 1; offset < size; offset += partSize, number++)
+			{
+				var length = Math.Min(partSize, size - offset);
+				using var part = await InvokeBackblazeStorageAsync(new { action = "multipart-part", sessionId, partNumber = number });
+				if (!part.RootElement.TryGetProperty("url", out var urlElement) || string.IsNullOrWhiteSpace(urlElement.GetString()))
+					throw new InvalidOperationException("The storage service did not return an upload link.");
+				var url = urlElement.GetString()!;
+				ValidateBackblazeUrl(url);
+				using var request = new HttpRequestMessage(HttpMethod.Put, url);
+				request.Content = new StreamContent(new UploadPartStream(source, length));
+				request.Content.Headers.ContentLength = length;
+				using var response = await LargeUploadHttpClient.SendAsync(request);
+				if (!response.IsSuccessStatusCode)
+					throw new InvalidOperationException($"Backblaze part upload failed ({(int)response.StatusCode}): {await response.Content.ReadAsStringAsync()}");
+			}
+		}
+		catch (Exception ex)
+		{
+			try
+			{
+				using var abort = await InvokeBackblazeStorageAsync(new { action = "multipart-abort", sessionId });
+				if (!abort.RootElement.TryGetProperty("aborted", out var aborted) || aborted.ValueKind != JsonValueKind.True)
+					throw new InvalidOperationException("Backblaze did not confirm cancellation.");
+			}
+			catch (Exception abortException)
+			{
+				throw new InvalidOperationException($"Upload failed: {ex.Message}. Could not cancel the unfinished upload: {abortException.Message}", ex);
+			}
+			throw;
+		}
+		try
+		{
+			using var complete = await InvokeBackblazeStorageAsync(new { action = "multipart-complete", sessionId });
+			if (!complete.RootElement.TryGetProperty("completed", out var completed) || completed.ValueKind != JsonValueKind.True)
+				throw new InvalidOperationException("The storage service did not confirm completion.");
+		}
+		catch (Exception ex)
+		{
+			throw new InvalidOperationException($"The upload could not be confirmed; a stored copy may remain. Contact a manager before retrying: {ex.Message}", ex);
+		}
+		return "backblaze";
 	}
 
 	private async Task<string> UploadWithFallbackAsync(

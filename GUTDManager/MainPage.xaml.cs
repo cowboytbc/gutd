@@ -499,6 +499,10 @@ public partial class MainPage : ContentPage
 				? "manager_robot.png"
 				: GetProfileAvatarUri(profile?.AvatarUrl)?.ToString(),
 			IsOwnMessage = message.SenderId is not null && _currentProfile?.UserId == message.SenderId,
+			CanDelete = message.SenderId is not null && _currentProfile?.UserId == message.SenderId
+				|| message.SenderId is null && message.SenderEmail == "MANAGER"
+					&& message.Body.StartsWith("Calendar reminder: ", StringComparison.Ordinal)
+					&& string.IsNullOrEmpty(message.ImagePath),
 			IsPinned = message.IsPinned,
 			Body = message.Body,
 			ImagePath = message.ImagePath,
@@ -832,15 +836,15 @@ public partial class MainPage : ContentPage
 
 	private async void OnDeleteMessage(object? sender, EventArgs e)
 	{
-		if (sender is not Button { BindingContext: ChatMessageViewModel message } button || !message.IsOwnMessage)
+		if (sender is not Button { BindingContext: ChatMessageViewModel message } button || !message.CanDelete)
 			return;
-		if (!await DisplayAlertAsync("Delete message?", "This removes your message for the whole band.", "Delete", "Cancel"))
+		if (!await DisplayAlertAsync("Delete message?", "This removes the message for the whole band.", "Delete", "Cancel"))
 			return;
 
 		button.IsEnabled = false;
 		try
 		{
-			await _backend.DeleteOwnMessageAsync(message.Id);
+			await _backend.DeleteMessageAsync(message.Id);
 			if (message.ImagePath is { } path)
 				_chatPhotoUrls.Remove(path);
 			RemoveDeletedMessage(message.Id);

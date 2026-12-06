@@ -25,6 +25,9 @@ public class BandFile : BaseModel
 	[Column("category")]
 	public string Category { get; set; } = "music";
 
+	[Column("folder_path")]
+	public string FolderPath { get; set; } = string.Empty;
+
 	[JsonIgnore]
 	public string CategoryDisplayName => Category switch
 	{
