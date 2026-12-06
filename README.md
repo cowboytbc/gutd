@@ -1,6 +1,16 @@
-# GUTD Manager
+# GIVE US THIS DAY
 
-A .NET MAUI app for managing GUTD's band workspace. Supabase provides the backend, including the AI Manager Edge Function.
+A .NET MAUI app for a band's shared chat, calendar, and file vault. New accounts request access and an existing band member must approve them. Supabase provides the backend.
+
+After creating an account and signing in, applicants see their request status on the Chat screen. Any approved member can review pending requests using **Requests** in chat; declined applicants may request again. Names and email addresses are not verified, so confirm the person's identity another way before approving. Run the access-request migration described in [Supabase setup](GUTDManager/supabase/README.md) before using this flow.
+
+The navigation focuses on these three features. Other workspace features, including the AI Manager, remain in the code and their existing data is preserved, but they are hidden from the menu. Existing notification preferences are unchanged.
+
+Chat uses live updates when available and checks for changes every 15 seconds while the chat page is open. If a check fails, retries slow down; a server-provided retry delay is honored.
+Web links beginning with `http://`, `https://`, or `www.` can be opened from chat messages.
+Use the paperclip in chat to send a photo, video, audio file, or document up to 50 MB, optionally with a caption. Audio and video play inside the app when supported by the device. Chat attachments are private to the band and separate from the Vault; deleting the message also removes its stored file.
+
+The Rajdhani font is distributed under the [SIL Open Font License](GUTDManager/Resources/Raw/Rajdhani-OFL.txt).
 
 ## Deploying the AI Manager
 

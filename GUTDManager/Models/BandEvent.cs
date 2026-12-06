@@ -18,9 +18,24 @@ public class BandEvent : BaseModel
 	[Column("starts_at")]
 	public DateTime StartsAt { get; set; }
 
+	[Column("time_zone")]
+	public string TimeZone { get; set; } = "UTC";
+
 	[Column("location")]
 	public string Location { get; set; } = string.Empty;
 
 	[Column("notes")]
 	public string Notes { get; set; } = string.Empty;
+
+	[Column("event_type")]
+	public string EventType { get; set; } = "event";
+
+	[Column("booking_status")]
+	public string BookingStatus { get; set; } = "planned";
+
+	[Column("promoter_contact_id")]
+	public Guid? PromoterContactId { get; set; }
+
+	[Column("ticket_url")]
+	public string TicketUrl { get; set; } = string.Empty;
 }

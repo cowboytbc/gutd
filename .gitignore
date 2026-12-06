@@ -11,3 +11,5 @@ Thumbs.db
 .env
 .env.*
 !.env.example
+/GUTDManager/google-services.json
+/GUTDManager/GoogleService-Info.plist

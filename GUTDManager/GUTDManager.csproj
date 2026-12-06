@@ -28,7 +28,7 @@
 		<MauiXamlInflator>SourceGen</MauiXamlInflator>
 
 		<!-- Display name -->
-		<ApplicationTitle>GUTD Manager</ApplicationTitle>
+		<ApplicationTitle>GIVE US THIS DAY</ApplicationTitle>
 
 		<!-- App Identifier -->
 		<ApplicationId>com.gutd.manager</ApplicationId>
@@ -45,30 +45,65 @@
 		<SupportedOSPlatformVersion Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'android'">21.0</SupportedOSPlatformVersion>
 		<SupportedOSPlatformVersion Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'windows'">10.0.17763.0</SupportedOSPlatformVersion>
 		<TargetPlatformMinVersion Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'windows'">10.0.17763.0</TargetPlatformMinVersion>
+		<EnableFirebasePush Condition="'$(EnableFirebasePush)' == ''">true</EnableFirebasePush>
+	</PropertyGroup>
+
+	<PropertyGroup Condition="'$(Configuration)' == 'Debug' and '$(TargetFramework)' == 'net10.0-android'">
+		<EmbedAssembliesIntoApk>true</EmbedAssembliesIntoApk>
+		<AndroidUseAssemblyStore>true</AndroidUseAssemblyStore>
+	</PropertyGroup>
+
+	<PropertyGroup Condition="'$(EnableFirebasePush)' == 'true' and '$(TargetFramework)' == 'net10.0-android' and Exists('google-services.json')">
+		<DefineConstants>$(DefineConstants);FIREBASE_ANDROID</DefineConstants>
+		<SupportedOSPlatformVersion>23.0</SupportedOSPlatformVersion>
+	</PropertyGroup>
+
+	<PropertyGroup Condition="'$(EnableFirebasePush)' == 'true' and '$(TargetFramework)' == 'net10.0-ios' and Exists('GoogleService-Info.plist')">
+		<DefineConstants>$(DefineConstants);FIREBASE_IOS</DefineConstants>
+	</PropertyGroup>
+
+	<PropertyGroup Condition="'$(EnableFirebasePush)' == 'true' and '$(TargetFramework)' == 'net10.0-ios' and Exists('GoogleService-Info.plist') and '$(Configuration)' == 'Debug'">
+		<CodesignEntitlements>Platforms\iOS\Entitlements.Debug.plist</CodesignEntitlements>
+	</PropertyGroup>
+
+	<PropertyGroup Condition="'$(EnableFirebasePush)' == 'true' and '$(TargetFramework)' == 'net10.0-ios' and Exists('GoogleService-Info.plist') and '$(Configuration)' == 'Release'">
+		<CodesignEntitlements>Platforms\iOS\Entitlements.Release.plist</CodesignEntitlements>
 	</PropertyGroup>
 
 	<ItemGroup>
 		<!-- App Icon -->
-		<MauiIcon Include="Resources\AppIcon\appicon.svg" ForegroundFile="Resources\AppIcon\appiconfg.svg" Color="#512BD4" />
+		<MauiIcon Include="Resources\AppIcon\bandicon.png" Color="#121619" />
 
 		<!-- Splash Screen -->
-		<MauiSplashScreen Include="Resources\Splash\splash.svg" Color="#512BD4" BaseSize="128,128" />
+		<MauiSplashScreen Include="Resources\AppIcon\band_sigil.png" Color="#0A0C0E" BaseSize="256,256" />
 
 		<!-- Images -->
 		<MauiImage Include="Resources\Images\*" />
 		<MauiImage Update="Resources\Images\dotnet_bot.png" Resize="True" BaseSize="300,185" />
 		
 		<!-- Custom Fonts -->
-		<MauiFont Include="Resources\Fonts\*" />
+		<MauiFont Include="Resources\Fonts\*.ttf" />
 
 		<!-- Raw Assets (also remove the "Resources\Raw" prefix) -->
 		<MauiAsset Include="Resources\Raw\**" LogicalName="%(RecursiveDir)%(Filename)%(Extension)" />
 	</ItemGroup>
 
 	<ItemGroup>
+		<PackageReference Include="CommunityToolkit.Maui.MediaElement" Version="7.0.0" />
 		<PackageReference Include="Microsoft.Maui.Controls" Version="$(MauiVersion)" />
 		<PackageReference Include="Microsoft.Extensions.Logging.Debug" Version="10.0.0" />
+		<PackageReference Include="Plugin.LocalNotification" Version="14.2.0" />
 		<PackageReference Include="Supabase" Version="8.14.0" />
+	</ItemGroup>
+
+	<ItemGroup Condition="'$(TargetFramework)' == 'net10.0-android' and '$(EnableFirebasePush)' == 'true' and Exists('google-services.json')">
+		<PackageReference Include="Plugin.Firebase.CloudMessaging" Version="4.0.1" />
+		<GoogleServicesJson Include="google-services.json" />
+	</ItemGroup>
+
+	<ItemGroup Condition="'$(TargetFramework)' == 'net10.0-ios' and '$(EnableFirebasePush)' == 'true' and Exists('GoogleService-Info.plist')">
+		<PackageReference Include="Plugin.Firebase.CloudMessaging" Version="4.0.1" />
+		<BundleResource Include="GoogleService-Info.plist" />
 	</ItemGroup>
 
 </Project>

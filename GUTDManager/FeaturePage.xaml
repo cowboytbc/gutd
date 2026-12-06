@@ -3,7 +3,7 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml"
              xmlns:models="clr-namespace:GUTDManager.Models"
              x:Class="GUTDManager.FeaturePage"
-             BackgroundColor="#0D0D10">
+             BackgroundColor="{StaticResource AppBackground}">
 
     <Grid RowDefinitions="Auto,*,Auto" Padding="20" RowSpacing="12">
         <Label x:Name="TitleLabel" Text="Workspace" FontSize="28" FontAttributes="Bold" TextColor="White" />
@@ -11,7 +11,7 @@
         <CollectionView x:Name="ItemsView" Grid.Row="1" EmptyView="Nothing here yet.">
             <CollectionView.ItemTemplate>
                 <DataTemplate x:DataType="x:String">
-                    <Border Margin="0,4" Padding="14" Stroke="#353541" StrokeShape="RoundRectangle 12" BackgroundColor="#17171C">
+                    <Border Margin="0,4" Padding="14" Stroke="{StaticResource BorderSubtle}" StrokeShape="RoundRectangle 12" BackgroundColor="{StaticResource Surface}">
                         <Label Text="{Binding}" TextColor="White" />
                     </Border>
                 </DataTemplate>
@@ -19,80 +19,260 @@
         </CollectionView>
 
         <Grid x:Name="ItemEntryPanel" Grid.Row="2" ColumnDefinitions="*,Auto" ColumnSpacing="8">
-            <Entry x:Name="NewItemEntry" Placeholder="Add an item..." PlaceholderColor="#85858F" TextColor="White" />
-            <Button Grid.Column="1" Text="Add" Clicked="OnAddItem" BackgroundColor="#E33B3B" TextColor="White" />
+            <Entry x:Name="NewItemEntry" Placeholder="Add an item..." PlaceholderColor="{StaticResource TextMuted}" TextColor="{StaticResource TextPrimary}" />
+            <Button Grid.Column="1" Text="Add" Clicked="OnAddItem" BackgroundColor="{StaticResource Steel}" TextColor="{StaticResource AppBackground}" />
         </Grid>
 
         <VerticalStackLayout x:Name="AuthPanel" Grid.Row="1" Spacing="12" IsVisible="False">
-            <Label Text="Sign in to your band workspace" TextColor="#B7B7C2" />
+            <Label Text="Sign in to access the workspace." TextColor="{StaticResource TextSecondary}" />
             <Entry x:Name="EmailEntry" Placeholder="Email" Keyboard="Email" TextColor="White" />
             <Entry x:Name="PasswordEntry" Placeholder="Password" IsPassword="True" TextColor="White" />
-            <Button Text="Sign in" Clicked="OnSignIn" BackgroundColor="#E33B3B" TextColor="White" />
+            <Button Text="Sign in" Clicked="OnSignIn" BackgroundColor="{StaticResource Steel}" TextColor="{StaticResource AppBackground}" />
             <Button Text="Create account" Clicked="OnSignUp" />
-            <Label x:Name="AuthStatusLabel" TextColor="#B7B7C2" />
+            <Label x:Name="AuthStatusLabel" TextColor="{StaticResource TextSecondary}" />
         </VerticalStackLayout>
 
         <Grid x:Name="ChatPanel" Grid.Row="1" IsVisible="False" RowDefinitions="Auto,*,Auto" RowSpacing="10">
-            <Grid ColumnDefinitions="*,Auto,Auto">
+            <Grid ColumnDefinitions="*,Auto">
                 <Label Text="Band chat" FontSize="18" FontAttributes="Bold" TextColor="White" VerticalOptions="Center" />
-                <Button Grid.Column="1" Text="Invite" Clicked="OnCreateInvite" />
-                <Button Grid.Column="2" Text="Sign out" Clicked="OnSignOut" />
+                <Button Grid.Column="1" Text="Sign out" Clicked="OnSignOut" />
             </Grid>
             <CollectionView x:Name="MessagesView" Grid.Row="1">
                 <CollectionView.ItemTemplate>
                     <DataTemplate x:DataType="models:BandMessage">
-                        <Border Margin="0,3" Padding="12" Stroke="#353541" StrokeShape="RoundRectangle 12" BackgroundColor="#17171C">
+                        <Border Margin="0,3" Padding="12" Stroke="{StaticResource BorderSubtle}" StrokeShape="RoundRectangle 12" BackgroundColor="{StaticResource Surface}">
                             <VerticalStackLayout Spacing="4">
-                                <Label Text="{Binding SenderEmail}" FontSize="12" TextColor="#E36B6B" />
+                                <Label Text="{Binding SenderEmail}" FontSize="12" TextColor="{StaticResource Steel}" />
                                 <Label Text="{Binding Body}" TextColor="White" />
                             </VerticalStackLayout>
                         </Border>
                     </DataTemplate>
                 </CollectionView.ItemTemplate>
                 <CollectionView.EmptyView>
-                    <Label Text="No messages yet. Say hello to the band." TextColor="#A6A6B2" HorizontalOptions="Center" />
+                    <Label Text="No messages." TextColor="{StaticResource TextSecondary}" HorizontalOptions="Center" />
                 </CollectionView.EmptyView>
             </CollectionView>
             <Grid Grid.Row="2" ColumnDefinitions="*,Auto" ColumnSpacing="8">
                 <Entry x:Name="MessageEntry" Placeholder="Write a message..." TextColor="White" />
-                <Button Grid.Column="1" Text="Send" Clicked="OnSendMessage" BackgroundColor="#E33B3B" TextColor="White" />
+                <Button Grid.Column="1" Text="Send" Clicked="OnSendMessage" BackgroundColor="{StaticResource Steel}" TextColor="{StaticResource AppBackground}" />
             </Grid>
         </Grid>
 
         <VerticalStackLayout x:Name="SetupPanel" Grid.Row="1" Spacing="12" IsVisible="False">
-            <Label Text="Start your shared band workspace" TextColor="White" FontSize="18" FontAttributes="Bold" />
-            <Entry x:Name="BandNameEntry" Text="GUTD" Placeholder="Band name" TextColor="White" />
-            <Button Text="Create band workspace" Clicked="OnCreateBand" BackgroundColor="#E33B3B" TextColor="White" />
-            <Label Text="Already have an invite code?" TextColor="#B7B7C2" />
-            <Entry x:Name="InviteCodeEntry" Placeholder="Invite code" TextColor="White" />
-            <Button Text="Join band" Clicked="OnJoinBand" />
-            <Label x:Name="SetupStatusLabel" TextColor="#B7B7C2" />
+            <Label Text="Open Chat to request access to the band." TextColor="{StaticResource TextSecondary}" />
         </VerticalStackLayout>
 
-        <Grid x:Name="CalendarPanel" Grid.Row="1" RowDefinitions="Auto,*" RowSpacing="12" IsVisible="False">
-            <VerticalStackLayout Spacing="8">
-                <Entry x:Name="EventTitleEntry" Placeholder="Event or rehearsal name" TextColor="White" />
-                <Grid ColumnDefinitions="*,*" ColumnSpacing="8">
-                    <DatePicker x:Name="EventDatePicker" TextColor="White" />
-                    <TimePicker x:Name="EventTimePicker" Grid.Column="1" TextColor="White" />
-                </Grid>
-                <Entry x:Name="EventLocationEntry" Placeholder="Location" TextColor="White" />
-                <Button Text="Add to calendar" Clicked="OnAddEvent" BackgroundColor="#E33B3B" TextColor="White" />
-            </VerticalStackLayout>
-            <CollectionView x:Name="EventsView" Grid.Row="1">
+        <Grid x:Name="CalendarPanel" Grid.Row="1" RowDefinitions="Auto,Auto,Auto,Auto,*,Auto" RowSpacing="6" IsVisible="False">
+            <Grid ColumnDefinitions="Auto,*,Auto">
+                <Button Text="&lt;" Clicked="OnPreviousCalendarMonth" />
+                <Label x:Name="CalendarMonthLabel" Grid.Column="1" FontSize="18" FontAttributes="Bold" TextColor="White" HorizontalTextAlignment="Center" VerticalTextAlignment="Center" />
+                <Button Grid.Column="2" Text="&gt;" Clicked="OnNextCalendarMonth" />
+            </Grid>
+            <Grid Grid.Row="1" ColumnDefinitions="*,*,*,*,*,*,*">
+                <Label Text="Mon" TextColor="{StaticResource TextSecondary}" HorizontalTextAlignment="Center" />
+                <Label Grid.Column="1" Text="Tue" TextColor="{StaticResource TextSecondary}" HorizontalTextAlignment="Center" />
+                <Label Grid.Column="2" Text="Wed" TextColor="{StaticResource TextSecondary}" HorizontalTextAlignment="Center" />
+                <Label Grid.Column="3" Text="Thu" TextColor="{StaticResource TextSecondary}" HorizontalTextAlignment="Center" />
+                <Label Grid.Column="4" Text="Fri" TextColor="{StaticResource TextSecondary}" HorizontalTextAlignment="Center" />
+                <Label Grid.Column="5" Text="Sat" TextColor="{StaticResource TextSecondary}" HorizontalTextAlignment="Center" />
+                <Label Grid.Column="6" Text="Sun" TextColor="{StaticResource TextSecondary}" HorizontalTextAlignment="Center" />
+            </Grid>
+            <Grid x:Name="CalendarDaysGrid" Grid.Row="2" ColumnDefinitions="*,*,*,*,*,*,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto" />
+            <Label x:Name="SelectedCalendarDateLabel" Grid.Row="3" FontAttributes="Bold" TextColor="White" />
+            <CollectionView x:Name="SelectedDayEventsView" Grid.Row="4">
                 <CollectionView.ItemTemplate>
                     <DataTemplate x:DataType="models:BandEvent">
-                        <Border Margin="0,4" Padding="14" Stroke="#353541" StrokeShape="RoundRectangle 12" BackgroundColor="#17171C">
+                        <Border Margin="0,4" Padding="14" Stroke="{StaticResource BorderSubtle}" StrokeShape="RoundRectangle 12" BackgroundColor="{StaticResource Surface}">
+                            <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
+                                <Label Text="{Binding StartsAt, StringFormat='{0:h:mm tt}'}" TextColor="{StaticResource Steel}" VerticalOptions="Center" />
+                                <VerticalStackLayout Grid.Column="1" Spacing="3">
+                                    <Label Text="{Binding Title}" FontAttributes="Bold" TextColor="White" />
+                                    <Label Text="{Binding Location}" TextColor="{StaticResource TextSecondary}" />
+                                </VerticalStackLayout>
+                            </Grid>
+                        </Border>
+                    </DataTemplate>
+                </CollectionView.ItemTemplate>
+                <CollectionView.EmptyView>
+                    <Label Text="No events on this day." TextColor="{StaticResource TextSecondary}" HorizontalOptions="Center" />
+                </CollectionView.EmptyView>
+            </CollectionView>
+            <VerticalStackLayout Grid.Row="5" Spacing="6">
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                    <Entry x:Name="EventTitleEntry" Placeholder="Event or rehearsal name" TextColor="White" />
+                    <Button Grid.Column="1" Text="Add" Clicked="OnAddEvent" BackgroundColor="{StaticResource Steel}" TextColor="{StaticResource AppBackground}" />
+                </Grid>
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                    <Entry x:Name="EventLocationEntry" Placeholder="Location (optional)" TextColor="White" />
+                    <TimePicker x:Name="EventTimePicker" Grid.Column="1" TextColor="White" />
+                </Grid>
+            </VerticalStackLayout>
+        </Grid>
+
+        <Grid x:Name="ShowsPanel" Grid.Row="1" RowDefinitions="Auto,*" RowSpacing="12" IsVisible="False">
+            <ScrollView>
+                <VerticalStackLayout Spacing="8">
+                    <Entry x:Name="ShowTitleEntry" Placeholder="Show name" TextColor="White" />
+                    <Grid ColumnDefinitions="*,*" ColumnSpacing="8">
+                        <DatePicker x:Name="ShowDatePicker" TextColor="White" />
+                        <TimePicker x:Name="ShowTimePicker" Grid.Column="1" TextColor="White" />
+                    </Grid>
+                    <Entry x:Name="ShowVenueEntry" Placeholder="Venue / location" TextColor="White" />
+                    <Picker x:Name="ShowBookingStatusPicker" Title="Booking status" TextColor="White" />
+                    <Picker x:Name="ShowPromoterPicker" Title="Promoter / contact" TextColor="White" />
+                    <Entry x:Name="ShowTicketUrlEntry" Placeholder="Ticket link (optional)" Keyboard="Url" TextColor="White" />
+                    <Button Text="Add show" Clicked="OnAddShow" BackgroundColor="{StaticResource Steel}" TextColor="{StaticResource AppBackground}" />
+                </VerticalStackLayout>
+            </ScrollView>
+            <CollectionView x:Name="ShowsView" Grid.Row="1">
+                <CollectionView.ItemTemplate>
+                    <DataTemplate x:DataType="models:BandEvent">
+                        <Border Margin="0,4" Padding="14" Stroke="{StaticResource BorderSubtle}" StrokeShape="RoundRectangle 12" BackgroundColor="{StaticResource Surface}">
                             <VerticalStackLayout Spacing="4">
                                 <Label Text="{Binding Title}" FontAttributes="Bold" TextColor="White" />
-                                <Label Text="{Binding StartsAt, StringFormat='{0:ddd, MMM d · h:mm tt}'}" TextColor="#B7B7C2" />
-                                <Label Text="{Binding Location}" TextColor="#B7B7C2" />
+                                <Label Text="{Binding StartsAt, StringFormat='{0:ddd, MMM d · h:mm tt}'}" TextColor="{StaticResource TextSecondary}" />
+                                <Label Text="{Binding Location}" TextColor="{StaticResource TextSecondary}" />
+                                <Label Text="{Binding BookingStatus, StringFormat='Booking: {0}'}" TextColor="{StaticResource Steel}" />
+                                <Label Text="{Binding TicketUrl}" TextColor="{StaticResource TextSecondary}" LineBreakMode="TailTruncation" />
                             </VerticalStackLayout>
                         </Border>
                     </DataTemplate>
                 </CollectionView.ItemTemplate>
                 <CollectionView.EmptyView>
-                    <Label Text="No events yet. Add a rehearsal or show." TextColor="#A6A6B2" HorizontalOptions="Center" />
+                    <Label Text="No shows yet." TextColor="{StaticResource TextSecondary}" HorizontalOptions="Center" />
+                </CollectionView.EmptyView>
+            </CollectionView>
+        </Grid>
+
+        <Grid x:Name="ContactsPanel" Grid.Row="1" RowDefinitions="Auto,*" RowSpacing="12" IsVisible="False">
+            <ScrollView>
+                <VerticalStackLayout Spacing="8">
+                    <Entry x:Name="ContactNameEntry" Placeholder="Contact name" TextColor="White" />
+                    <Entry x:Name="ContactOrganizationEntry" Placeholder="Venue / organization" TextColor="White" />
+                    <Picker x:Name="ContactCategoryPicker" Title="Contact type" TextColor="White" />
+                    <Entry x:Name="ContactEmailEntry" Placeholder="Email" Keyboard="Email" TextColor="White" />
+                    <Entry x:Name="ContactPhoneEntry" Placeholder="Phone" Keyboard="Telephone" TextColor="White" />
+                    <Editor x:Name="ContactNotesEntry" Placeholder="Notes" AutoSize="TextChanges" TextColor="White" />
+                    <Button Text="Add contact" Clicked="OnAddContact" BackgroundColor="{StaticResource Steel}" TextColor="{StaticResource AppBackground}" />
+                </VerticalStackLayout>
+            </ScrollView>
+            <CollectionView x:Name="ContactsView" Grid.Row="1">
+                <CollectionView.ItemTemplate>
+                    <DataTemplate x:DataType="models:BandContact">
+                        <Border Margin="0,4" Padding="14" Stroke="{StaticResource BorderSubtle}" StrokeShape="RoundRectangle 12" BackgroundColor="{StaticResource Surface}">
+                            <VerticalStackLayout Spacing="4">
+                                <Label Text="{Binding Name}" FontAttributes="Bold" TextColor="White" />
+                                <Label Text="{Binding Organization}" TextColor="{StaticResource TextSecondary}" />
+                                <Label Text="{Binding CategoryDisplayName}" TextColor="{StaticResource Steel}" />
+                                <Label Text="{Binding Email}" TextColor="{StaticResource TextSecondary}" />
+                                <Label Text="{Binding Phone}" TextColor="{StaticResource TextSecondary}" />
+                                <Label Text="{Binding Notes}" TextColor="{StaticResource TextSecondary}" />
+                            </VerticalStackLayout>
+                        </Border>
+                    </DataTemplate>
+                </CollectionView.ItemTemplate>
+                <CollectionView.EmptyView>
+                    <Label Text="No contacts yet." TextColor="{StaticResource TextSecondary}" HorizontalOptions="Center" />
+                </CollectionView.EmptyView>
+            </CollectionView>
+        </Grid>
+
+        <Grid x:Name="FilesPanel" Grid.Row="1" RowDefinitions="Auto,Auto,*" RowSpacing="10" IsVisible="False">
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                <Picker x:Name="LibraryCategoryPicker" Title="Category" TextColor="White" VerticalOptions="Center" SelectedIndexChanged="OnLibraryCategoryChanged" />
+                <Button x:Name="UploadFileButton" Grid.Column="1" Text="Upload" VerticalOptions="Center" Clicked="OnUploadFile" BackgroundColor="{StaticResource Steel}" TextColor="{StaticResource AppBackground}" />
+            </Grid>
+            <Label x:Name="FilesStatusLabel" Grid.Row="1" TextColor="{StaticResource TextSecondary}" />
+            <CollectionView x:Name="FilesView" Grid.Row="2">
+                <CollectionView.ItemTemplate>
+                    <DataTemplate x:DataType="models:BandFile">
+                        <Border Margin="0,4" Padding="14" Stroke="{StaticResource BorderSubtle}" StrokeShape="RoundRectangle 12" BackgroundColor="{StaticResource Surface}">
+                            <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
+                                <Border WidthRequest="72" HeightRequest="72"
+                                        VerticalOptions="Center"
+                                        IsVisible="{Binding HasPreview}"
+                                        Stroke="{StaticResource BorderSubtle}"
+                                        StrokeShape="RoundRectangle 8"
+                                        BackgroundColor="{StaticResource SurfaceRaised}">
+                                    <Border.GestureRecognizers>
+                                        <TapGestureRecognizer Tapped="OnFilePreviewTapped" />
+                                    </Border.GestureRecognizers>
+                                    <Grid>
+                                        <Label Text="{Binding CategoryDisplayName}" FontSize="10"
+                                               TextColor="{StaticResource TextSecondary}"
+                                               HorizontalOptions="Center" VerticalOptions="Center" />
+                                        <Image Aspect="AspectFill" BindingContextChanged="OnFilePreviewBindingContextChanged" />
+                                    </Grid>
+                                </Border>
+                                <VerticalStackLayout Grid.Column="1" Spacing="4" VerticalOptions="Center">
+                                    <Label Text="{Binding FileName}" FontAttributes="Bold" TextColor="White" LineBreakMode="TailTruncation" />
+                                    <Label Text="{Binding Category}" TextColor="{StaticResource Steel}" />
+                                    <Label Text="{Binding CreatedAt, StringFormat='Added {0:MMM d, yyyy}'}" TextColor="{StaticResource TextSecondary}" />
+                                </VerticalStackLayout>
+                                <VerticalStackLayout Grid.Column="2" Spacing="6" VerticalOptions="Center">
+                                    <Button Text="Open" Clicked="OnOpenBandFile" />
+                                    <Button Text="Download" Clicked="OnDownloadBandFile" />
+                                    <Button Text="Delete" IsVisible="{Binding CanDelete}" Clicked="OnDeleteBandFile" />
+                                </VerticalStackLayout>
+                            </Grid>
+                        </Border>
+                    </DataTemplate>
+                </CollectionView.ItemTemplate>
+                <CollectionView.EmptyView>
+                    <Label Text="Nothing here yet. Upload a file to this category." TextColor="{StaticResource TextSecondary}" HorizontalOptions="Center" />
+                </CollectionView.EmptyView>
+            </CollectionView>
+        </Grid>
+
+        <Grid x:Name="MusicPanel" Grid.Row="1" RowDefinitions="Auto,*,*" RowSpacing="10" IsVisible="False">
+            <ScrollView>
+                <VerticalStackLayout Spacing="8">
+                    <Label Text="SONG LIBRARY" FontSize="12" CharacterSpacing="1.5" TextColor="{StaticResource Steel}" />
+                    <Entry x:Name="SongTitleEntry" Placeholder="Song title" TextColor="White" />
+                    <Editor x:Name="SongNotesEntry" Placeholder="Key, tempo, or notes" AutoSize="TextChanges" TextColor="White" />
+                    <Button Text="Add song" Clicked="OnAddSong" BackgroundColor="{StaticResource Steel}" TextColor="{StaticResource AppBackground}" />
+                    <BoxView HeightRequest="1" BackgroundColor="{StaticResource BorderSubtle}" Margin="0,6" />
+                    <Label Text="SETLISTS" FontSize="12" CharacterSpacing="1.5" TextColor="{StaticResource Steel}" />
+                    <Entry x:Name="SetlistTitleEntry" Placeholder="Setlist name" TextColor="White" />
+                    <Picker x:Name="SetlistShowPicker" Title="Link to a show (optional)" TextColor="White" />
+                    <Button Text="Create setlist" Clicked="OnCreateSetlist" />
+                    <Grid ColumnDefinitions="*,*" ColumnSpacing="8">
+                        <Picker x:Name="SetlistPicker" Title="Choose setlist" TextColor="White" />
+                        <Picker x:Name="SetlistSongPicker" Grid.Column="1" Title="Choose song" TextColor="White" />
+                    </Grid>
+                    <Button Text="Add song to setlist" Clicked="OnAddSongToSetlist" />
+                </VerticalStackLayout>
+            </ScrollView>
+            <CollectionView x:Name="SongsView" Grid.Row="1">
+                <CollectionView.ItemTemplate>
+                    <DataTemplate x:DataType="models:BandSong">
+                        <Border Margin="0,3" Padding="10" Stroke="{StaticResource BorderSubtle}" StrokeShape="RoundRectangle 10" BackgroundColor="{StaticResource Surface}">
+                            <VerticalStackLayout Spacing="3">
+                                <Label Text="{Binding Title}" FontAttributes="Bold" TextColor="White" />
+                                <Label Text="{Binding Notes}" TextColor="{StaticResource TextSecondary}" />
+                            </VerticalStackLayout>
+                        </Border>
+                    </DataTemplate>
+                </CollectionView.ItemTemplate>
+                <CollectionView.EmptyView>
+                    <Label Text="Your song library is empty." TextColor="{StaticResource TextSecondary}" HorizontalOptions="Center" />
+                </CollectionView.EmptyView>
+            </CollectionView>
+            <CollectionView x:Name="SetlistsView" Grid.Row="2">
+                <CollectionView.ItemTemplate>
+                    <DataTemplate x:DataType="models:BandSetlistViewModel">
+                        <Border Margin="0,4" Padding="14" Stroke="{StaticResource BorderSubtle}" StrokeShape="RoundRectangle 12" BackgroundColor="{StaticResource Surface}">
+                            <VerticalStackLayout Spacing="4">
+                                <Label Text="{Binding Title}" FontAttributes="Bold" TextColor="White" />
+                                <Label Text="{Binding LinkedShowTitle}" TextColor="{StaticResource Steel}" />
+                                <Label Text="{Binding ShowDate, StringFormat='{0:ddd, MMM d}'}" TextColor="{StaticResource TextSecondary}" />
+                                <Label Text="{Binding SongsSummary}" TextColor="{StaticResource TextSecondary}" />
+                            </VerticalStackLayout>
+                        </Border>
+                    </DataTemplate>
+                </CollectionView.ItemTemplate>
+                <CollectionView.EmptyView>
+                    <Label Text="No setlists yet." TextColor="{StaticResource TextSecondary}" HorizontalOptions="Center" />
                 </CollectionView.EmptyView>
             </CollectionView>
         </Grid>
@@ -101,18 +281,18 @@
             <VerticalStackLayout Spacing="8">
                 <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
                     <Entry x:Name="TaskTitleEntry" Placeholder="New task" TextColor="White" />
-                    <Button Grid.Column="1" Text="Add" Clicked="OnAddTask" BackgroundColor="#E33B3B" TextColor="White" />
+                    <Button Grid.Column="1" Text="Add" Clicked="OnAddTask" BackgroundColor="{StaticResource Steel}" TextColor="{StaticResource AppBackground}" />
                 </Grid>
                 <DatePicker x:Name="TaskDuePicker" TextColor="White" />
             </VerticalStackLayout>
             <CollectionView x:Name="TasksView" Grid.Row="1">
                 <CollectionView.ItemTemplate>
                     <DataTemplate x:DataType="models:BandTask">
-                        <Border Margin="0,4" Padding="12" Stroke="#353541" StrokeShape="RoundRectangle 12" BackgroundColor="#17171C">
+                        <Border Margin="0,4" Padding="12" Stroke="{StaticResource BorderSubtle}" StrokeShape="RoundRectangle 12" BackgroundColor="{StaticResource Surface}">
                             <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
                                 <VerticalStackLayout Spacing="4">
                                     <Label Text="{Binding Title}" FontAttributes="Bold" TextColor="White" />
-                                    <Label Text="{Binding DueAt, StringFormat='Due {0:MMM d}'}" TextColor="#B7B7C2" />
+                                    <Label Text="{Binding DueAt, StringFormat='Due {0:MMM d}'}" TextColor="{StaticResource TextSecondary}" />
                                 </VerticalStackLayout>
                                 <Button Grid.Column="1" Text="{Binding Status}" Clicked="OnToggleTask" VerticalOptions="Center" />
                             </Grid>
@@ -120,28 +300,28 @@
                     </DataTemplate>
                 </CollectionView.ItemTemplate>
                 <CollectionView.EmptyView>
-                    <Label Text="No tasks yet. Add one for the band." TextColor="#A6A6B2" HorizontalOptions="Center" />
+                    <Label Text="No tasks." TextColor="{StaticResource TextSecondary}" HorizontalOptions="Center" />
                 </CollectionView.EmptyView>
             </CollectionView>
         </Grid>
 
         <VerticalStackLayout x:Name="SignInRequiredPanel" Grid.Row="1" Spacing="8" IsVisible="False">
-            <Label Text="Sign in and create or join your band from Chat to use shared workspace features." TextColor="#B7B7C2" />
+            <Label Text="Sign in and request band access on the Chat screen to use these features." TextColor="{StaticResource TextSecondary}" />
             <Label x:Name="WorkspaceStatusLabel" TextColor="IndianRed" />
         </VerticalStackLayout>
 
         <Grid x:Name="ManagerPanel" Grid.Row="1" RowDefinitions="Auto,Auto,Auto,Auto,*,Auto" RowSpacing="10" IsVisible="False">
             <VerticalStackLayout Spacing="4">
-                <Label Text="GUTD's AI planning assistant" FontSize="18" FontAttributes="Bold" TextColor="White" />
-                <Label Text="It can draft ideas and research. It cannot change your workspace, contact anyone, publish, or spend." TextColor="#B7B7C2" FontSize="12" />
-                <Label Text="Only band name, upcoming event titles/dates, and open task titles/statuses are sent to Gemini. No contact details or document contents. Gemini's free tier may use prompts to improve Google products." TextColor="#B7B7C2" FontSize="12" />
+                <Label Text="Band AI planning assistant" FontSize="18" FontAttributes="Bold" TextColor="White" />
+                <Label Text="It can draft ideas and research. It cannot change your workspace, contact anyone, publish, or spend." TextColor="{StaticResource TextSecondary}" FontSize="12" />
+                <Label Text="Only band name, upcoming event titles/dates, and open task titles/statuses are sent to Gemini. No contact details or document contents. Gemini's free tier may use prompts to improve Google products." TextColor="{StaticResource TextSecondary}" FontSize="12" />
             </VerticalStackLayout>
             <Editor x:Name="ManagerQuestionEntry" Grid.Row="1" Placeholder="Ask about planning, promotion, shows, or content..." AutoSize="TextChanges" TextColor="White" />
             <Grid Grid.Row="2" ColumnDefinitions="Auto,*">
                 <Switch x:Name="WebResearchSwitch" IsToggled="False" />
-                <Label Grid.Column="1" Text="Live web research (Google charges may apply)" TextColor="#B7B7C2" VerticalOptions="Center" />
+                <Label Grid.Column="1" Text="Live web research (Google charges may apply)" TextColor="{StaticResource TextSecondary}" VerticalOptions="Center" />
             </Grid>
-            <Button x:Name="AskManagerButton" Grid.Row="3" Text="Ask GUTD's AI Manager" Clicked="OnAskManager" BackgroundColor="#E33B3B" TextColor="White" />
+            <Button x:Name="AskManagerButton" Grid.Row="3" Text="Ask AI Manager" Clicked="OnAskManager" BackgroundColor="{StaticResource Steel}" TextColor="{StaticResource AppBackground}" />
             <ScrollView Grid.Row="4">
                 <VerticalStackLayout Spacing="8">
                     <Label x:Name="ManagerAnswerLabel" TextColor="White" />
@@ -154,7 +334,7 @@
                     </VerticalStackLayout>
                 </VerticalStackLayout>
             </ScrollView>
-            <Label x:Name="ManagerStatusLabel" Grid.Row="5" TextColor="#B7B7C2" />
+            <Label x:Name="ManagerStatusLabel" Grid.Row="5" TextColor="{StaticResource TextSecondary}" />
         </Grid>
     </Grid>
 </ContentPage>

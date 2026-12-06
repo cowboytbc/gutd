@@ -103,17 +103,48 @@ for each row execute function public.add_band_creator_as_owner();
 create table public.band_messages (
     id bigint generated always as identity primary key,
     band_id uuid not null references public.band_spaces(id) on delete cascade,
-    sender_id uuid not null references auth.users(id) on delete cascade,
+    sender_id uuid references auth.users(id) on delete cascade,
     sender_email text not null,
     body text not null check (char_length(body) between 1 and 4000),
+    image_path text,
+    image_storage_provider text not null default 'supabase'
+        check (image_storage_provider in ('supabase', 'backblaze')),
+    is_pinned boolean not null default false,
     created_at timestamptz not null default now()
 );
+
+create or replace function public.set_band_message_pinned(
+    p_message_id bigint,
+    p_is_pinned boolean
+)
+returns void
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+    message_band_id uuid;
+begin
+    select band_id into message_band_id
+    from public.band_messages
+    where id = p_message_id;
+
+    if message_band_id is null or not public.is_band_member(message_band_id) then
+        raise exception 'Message not found or access denied';
+    end if;
+
+    update public.band_messages
+    set is_pinned = p_is_pinned
+    where id = p_message_id;
+end;
+$$;
 
 create table public.band_events (
     id uuid primary key default gen_random_uuid(),
     band_id uuid not null references public.band_spaces(id) on delete cascade,
     title text not null,
     starts_at timestamptz not null,
+    time_zone text not null default 'UTC',
     location text not null default '',
     notes text not null default '',
     created_at timestamptz not null default now()
@@ -141,6 +172,14 @@ create table public.band_contacts (
     notes text not null default '',
     created_at timestamptz not null default now()
 );
+
+alter table public.band_events
+    add column event_type text not null default 'event'
+        check (event_type in ('event', 'show')),
+    add column booking_status text not null default 'planned'
+        check (booking_status in ('planned', 'hold', 'confirmed', 'completed', 'cancelled')),
+    add column promoter_contact_id uuid references public.band_contacts(id) on delete set null,
+    add column ticket_url text not null default '';
 
 create table public.band_songs (
     id uuid primary key default gen_random_uuid(),
@@ -198,7 +237,11 @@ create table public.band_files (
     id uuid primary key default gen_random_uuid(),
     band_id uuid not null references public.band_spaces(id) on delete cascade,
     storage_path text not null,
+    storage_provider text not null default 'supabase'
+        check (storage_provider in ('supabase', 'backblaze')),
     file_name text not null,
+    category text not null default 'music'
+        check (category in ('photos', 'videos', 'music', 'recording_sessions', 'backing_tracks')),
     uploaded_by uuid not null references auth.users(id) on delete cascade,
     created_at timestamptz not null default now()
 );
@@ -282,6 +325,14 @@ with check (
     and sender_id = auth.uid()
 );
 
+create policy "Members can delete their own messages"
+on public.band_messages for delete to authenticated
+using (
+    public.is_band_member(band_id)
+    and sender_id = auth.uid()
+    and image_path is null
+);
+
 create policy "Members can read band files"
 on public.band_files for select to authenticated
 using (public.is_band_member(band_id));
@@ -293,10 +344,10 @@ with check (
     and uploaded_by = auth.uid()
 );
 
-create policy "Members can update band files"
+create policy "Managers can update band files"
 on public.band_files for update to authenticated
-using (public.is_band_member(band_id))
-with check (public.is_band_member(band_id));
+using (public.is_band_manager(band_id))
+with check (public.is_band_manager(band_id));
 
 create policy "Managers can delete band files"
 on public.band_files for delete to authenticated
@@ -385,6 +436,8 @@ grant execute on function public.is_band_member(uuid) to authenticated;
 grant execute on function public.is_band_manager(uuid) to authenticated;
 revoke all on function public.join_band_with_invite(text) from public, anon;
 grant execute on function public.join_band_with_invite(text) to authenticated;
+revoke all on function public.set_band_message_pinned(bigint, boolean) from public, anon;
+grant execute on function public.set_band_message_pinned(bigint, boolean) to authenticated;
 
 do $$
 begin
@@ -417,3 +470,51 @@ with check (
     bucket_id = 'band-files'
     and public.is_band_member((storage.foldername(name))[1]::uuid)
 );
+
+create policy "Managers can delete stored band files"
+on storage.objects for delete to authenticated
+using (
+    bucket_id = 'band-files'
+    and public.is_band_manager((storage.foldername(name))[1]::uuid)
+);
+
+create policy "Members can clean up unregistered uploads"
+on storage.objects for delete to authenticated
+using (
+    bucket_id = 'band-files'
+    and public.is_band_member((storage.foldername(name))[1]::uuid)
+    and (storage.foldername(name))[2] = auth.uid()::text
+    and not exists (
+        select 1 from public.band_files
+        where band_files.storage_path = storage.objects.name
+    )
+);
+
+create or replace function public.finalize_band_file_delete(p_file_id uuid, p_check_only boolean)
+returns void
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+    target_file public.band_files%rowtype;
+begin
+    select * into target_file from public.band_files where id = p_file_id for update;
+    if not found or not public.is_band_manager(target_file.band_id) then
+        raise exception 'File not found or manager access required';
+    end if;
+    if p_check_only then
+        return;
+    end if;
+    if target_file.storage_provider = 'supabase' and exists (
+        select 1 from storage.objects
+        where bucket_id = 'band-files' and name = target_file.storage_path
+    ) then
+        raise exception 'The stored file still exists; check manager storage permissions';
+    end if;
+    delete from public.band_files where id = p_file_id;
+end;
+$$;
+
+revoke all on function public.finalize_band_file_delete(uuid, boolean) from public, anon;
+grant execute on function public.finalize_band_file_delete(uuid, boolean) to authenticated;

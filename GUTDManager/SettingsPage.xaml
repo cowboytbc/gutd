@@ -1,0 +1,78 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<ContentPage xmlns="http://schemas.microsoft.com/dotnet/2021/maui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml"
+             x:Class="GUTDManager.SettingsPage"
+             Title="Settings"
+             BackgroundColor="{StaticResource AppBackground}">
+    <Grid RowDefinitions="*,Auto" Padding="20" RowSpacing="16">
+        <ScrollView>
+            <VerticalStackLayout Spacing="16">
+                <VerticalStackLayout Spacing="4">
+                    <Label Text="Settings" FontSize="26" FontAttributes="Bold" TextColor="{StaticResource TextPrimary}" />
+                    <Label Text="Time zone and notification preferences. Changes are saved when you select Save settings." TextColor="{StaticResource TextSecondary}" />
+                </VerticalStackLayout>
+
+                <Border Padding="16" Stroke="{StaticResource BorderSubtle}" StrokeShape="RoundRectangle 14" BackgroundColor="{StaticResource Surface}">
+                    <VerticalStackLayout Spacing="10">
+                        <Label Text="TIME ZONE" FontSize="12" FontAttributes="Bold" TextColor="{StaticResource TextSecondary}" />
+                        <Picker x:Name="TimeZonePicker"
+                                Title="Select time zone"
+                                TextColor="{StaticResource TextPrimary}"
+                                TitleColor="{StaticResource TextMuted}" />
+                        <Label Text="Calendar dates and device reminder times use this zone. Shared MANAGER chat reminders use each event's saved time zone."
+                               FontSize="12"
+                               TextColor="{StaticResource TextMuted}" />
+                    </VerticalStackLayout>
+                </Border>
+
+                <Border Padding="16" Stroke="{StaticResource BorderSubtle}" StrokeShape="RoundRectangle 14" BackgroundColor="{StaticResource Surface}">
+                    <VerticalStackLayout Spacing="12">
+                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                            <VerticalStackLayout Spacing="3">
+                                <Label Text="Band notifications" FontAttributes="Bold" TextColor="{StaticResource TextPrimary}" />
+                                <Label x:Name="NotificationsStateLabel" FontSize="12" TextColor="{StaticResource TextSecondary}" />
+                            </VerticalStackLayout>
+                            <Switch x:Name="NotificationsEnabledSwitch" Grid.Column="1" Toggled="OnNotificationsToggled" />
+                        </Grid>
+                        <BoxView HeightRequest="1" Color="{StaticResource BorderSubtle}" />
+                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                            <VerticalStackLayout>
+                                <Label Text="Event reminders" TextColor="{StaticResource TextPrimary}" />
+                                <Label x:Name="EventRemindersStateLabel" FontSize="12" TextColor="{StaticResource TextSecondary}" />
+                            </VerticalStackLayout>
+                            <Switch x:Name="EventRemindersSwitch" Grid.Column="1" Toggled="OnCategoryToggled" />
+                        </Grid>
+                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                            <VerticalStackLayout>
+                                <Label Text="New chat messages" TextColor="{StaticResource TextPrimary}" />
+                                <Label x:Name="ChatNotificationsStateLabel" FontSize="12" TextColor="{StaticResource TextSecondary}" />
+                            </VerticalStackLayout>
+                            <Switch x:Name="ChatNotificationsSwitch" Grid.Column="1" Toggled="OnCategoryToggled" />
+                        </Grid>
+                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                            <VerticalStackLayout>
+                                <Label Text="Task updates" TextColor="{StaticResource TextPrimary}" />
+                                <Label x:Name="TaskNotificationsStateLabel" FontSize="12" TextColor="{StaticResource TextSecondary}" />
+                            </VerticalStackLayout>
+                            <Switch x:Name="TaskNotificationsSwitch" Grid.Column="1" Toggled="OnCategoryToggled" />
+                        </Grid>
+                        <Label x:Name="NotificationStatusLabel"
+                               Text="Event reminders are scheduled on this device. Remote push requires Firebase and Supabase project setup."
+                               FontSize="12"
+                               TextColor="{StaticResource TextMuted}" />
+                        <Button Text="Send test notification" Clicked="OnTestNotification" />
+                    </VerticalStackLayout>
+                </Border>
+                <Label x:Name="SettingsStatusLabel" TextColor="{StaticResource TextSecondary}" />
+            </VerticalStackLayout>
+        </ScrollView>
+        <Grid Grid.Row="1" ColumnDefinitions="*,*" ColumnSpacing="10">
+            <Button Text="Cancel" Clicked="OnCancel" />
+            <Button Grid.Column="1"
+                    Text="Save settings"
+                    Clicked="OnSave"
+                    BackgroundColor="{StaticResource Steel}"
+                    TextColor="{StaticResource AppBackground}" />
+        </Grid>
+    </Grid>
+</ContentPage>

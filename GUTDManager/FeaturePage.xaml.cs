@@ -10,35 +10,110 @@ public partial class FeaturePage : ContentPage
 	private readonly ObservableCollection<string> _items = new();
 	private readonly ObservableCollection<BandMessage> _messages = new();
 	private readonly ObservableCollection<BandEvent> _events = new();
+	private readonly ObservableCollection<BandEvent> _selectedDayEvents = new();
+	private readonly ObservableCollection<BandEvent> _shows = new();
+	private readonly ObservableCollection<BandContact> _contacts = new();
+	private readonly ObservableCollection<BandFile> _files = new();
+	private readonly List<BandFile> _allFiles = new();
+	private readonly ObservableCollection<BandSong> _songs = new();
+	private readonly ObservableCollection<BandSetlistViewModel> _setlists = new();
+	private readonly ObservableCollection<BandEvent> _setlistShows = new();
 	private readonly ObservableCollection<BandTask> _tasks = new();
 	private readonly ObservableCollection<BandManagerSource> _managerSources = new();
+	private readonly List<BandMessage> _pendingMessages = new();
 	private readonly BandBackend _backend;
+	private readonly NotificationService _notifications;
+	private readonly SemaphoreSlim _videoPreviewGate = new(2, 2);
+	private readonly Dictionary<Guid, Task<byte[]>> _videoPreviews = new();
+	private CancellationTokenSource? _previewCancellation;
+	private IDispatcherTimer? _calendarTodayTimer;
+	private BandProfile? _currentProfile;
+	private string _userTimeZoneId = BandTimeZones.GetCurrentIanaId();
+	private DateTime _displayedMonth = new(DateTime.Today.Year, DateTime.Today.Month, 1);
+	private DateTime _selectedCalendarDate = DateTime.Today.Date;
+	private DateTime _renderedCalendarToday;
+	private bool _isLoadingMessages;
 	private bool _hasBand;
+	private bool _isOpeningFile;
+
+	private static readonly (string Label, string Value)[] LibraryCategories =
+	[
+		("Photos", "photos"),
+		("Videos", "videos"),
+		("Music", "music"),
+		("Recording Sessions", "recording_sessions"),
+		("Backing Tracks", "backing_tracks")
+	];
 
 	public FeaturePage()
 	{
 		_backend = (Application.Current as App)?.BandBackend
 			?? throw new InvalidOperationException("The band backend service is not registered.");
+		_notifications = (Application.Current as App)?.NotificationService
+			?? throw new InvalidOperationException("The notification service is not registered.");
 		InitializeComponent();
 		ItemsView.ItemsSource = _items;
 		MessagesView.ItemsSource = _messages;
-		EventsView.ItemsSource = _events;
+		SelectedDayEventsView.ItemsSource = _selectedDayEvents;
+		ShowsView.ItemsSource = _shows;
+		ContactsView.ItemsSource = _contacts;
+		FilesView.ItemsSource = _files;
+		SongsView.ItemsSource = _songs;
+		SetlistsView.ItemsSource = _setlists;
 		TasksView.ItemsSource = _tasks;
 		BindableLayout.SetItemsSource(ManagerSourcesLayout, _managerSources);
-		_backend.MessageReceived += OnMessageReceived;
+		ShowBookingStatusPicker.ItemsSource = new[] { "planned", "hold", "confirmed", "completed", "cancelled" };
+		ShowBookingStatusPicker.SelectedItem = "planned";
+		ContactCategoryPicker.ItemsSource = new[] { "venue", "promoter", "festival", "media", "other" };
+		ContactCategoryPicker.SelectedItem = "venue";
+		SetlistPicker.ItemDisplayBinding = new Binding(nameof(BandSetlistViewModel.Title));
+		SetlistSongPicker.ItemDisplayBinding = new Binding(nameof(BandSong.Title));
+		SetlistShowPicker.ItemDisplayBinding = new Binding(nameof(BandEvent.Title));
+		LibraryCategoryPicker.ItemsSource = LibraryCategories.Select(category => category.Label).ToArray();
+		LibraryCategoryPicker.SelectedIndex = 0;
+		EventTimePicker.Time = new TimeSpan(19, 0, 0);
+	}
+
+	private async Task RefreshEventRemindersAsync()
+	{
+		_currentProfile ??= await _backend.GetCurrentProfileAsync();
+		await _notifications.RefreshEventRemindersAsync(_currentProfile);
 	}
 
 	protected override async void OnAppearing()
 	{
+		_previewCancellation = new CancellationTokenSource();
+		if (IsCalendar)
+		{
+			_calendarTodayTimer ??= Dispatcher.CreateTimer();
+			_calendarTodayTimer.Interval = TimeSpan.FromMinutes(1);
+			_calendarTodayTimer.Tick -= OnCalendarTodayTick;
+			_calendarTodayTimer.Tick += OnCalendarTodayTick;
+			_calendarTodayTimer.Start();
+		}
+		_backend.MessageReceived -= OnMessageReceived;
+		_backend.MessageReceived += OnMessageReceived;
 		base.OnAppearing();
 		TitleLabel.Text = _sectionTitle ?? base.Title;
 		UpdateSectionVisibility();
-		if (!IsChat && !IsCalendar && !IsTasks && !IsManager)
+		if (!IsChat && !IsCalendar && !IsShows && !IsContacts && !IsFiles && !IsMusic && !IsTasks && !IsManager)
 			return;
 
 		try
 		{
 			await _backend.InitializeAsync();
+			if (_backend.IsSignedIn)
+			{
+				_currentProfile = await _backend.GetCurrentProfileAsync();
+				if (!string.Equals(_userTimeZoneId, _currentProfile.TimeZone, StringComparison.OrdinalIgnoreCase))
+				{
+					_userTimeZoneId = _currentProfile.TimeZone;
+					var today = BandTimeZones.Today(_userTimeZoneId);
+					_displayedMonth = new DateTime(today.Year, today.Month, 1);
+					_selectedCalendarDate = today;
+					ShowDatePicker.Date = today;
+				}
+			}
 			if (IsChat)
 			{
 				await UpdateChatStateAsync();
@@ -49,6 +124,17 @@ public partial class FeaturePage : ContentPage
 			UpdateSectionVisibility();
 			if (IsCalendar && _hasBand)
 				await LoadEventsAsync();
+			else if (IsShows && _hasBand)
+			{
+				await LoadContactsAsync();
+				await LoadShowsAsync();
+			}
+			else if (IsContacts && _hasBand)
+				await LoadContactsAsync();
+			else if (IsFiles && _hasBand)
+				await LoadFilesAsync();
+			else if (IsMusic && _hasBand)
+				await LoadMusicAsync();
 			else if (IsTasks && _hasBand)
 				await LoadTasksAsync();
 		}
@@ -57,6 +143,17 @@ public partial class FeaturePage : ContentPage
 			SignInRequiredPanel.IsVisible = true;
 			WorkspaceStatusLabel.Text = $"Backend request failed: {ex.Message}";
 		}
+	}
+
+	protected override void OnDisappearing()
+	{
+		_calendarTodayTimer?.Stop();
+		_previewCancellation?.Cancel();
+		_previewCancellation?.Dispose();
+		_previewCancellation = null;
+		_videoPreviews.Clear();
+		_backend.MessageReceived -= OnMessageReceived;
+		base.OnDisappearing();
 	}
 
 	private string? _sectionTitle;
@@ -74,6 +171,13 @@ public partial class FeaturePage : ContentPage
 	private string CurrentSection => _sectionTitle ?? base.Title;
 	private bool IsChat => string.Equals(CurrentSection, "Chat", StringComparison.OrdinalIgnoreCase);
 	private bool IsCalendar => string.Equals(CurrentSection, "Calendar", StringComparison.OrdinalIgnoreCase);
+	private bool IsShows => string.Equals(CurrentSection, "Shows", StringComparison.OrdinalIgnoreCase);
+	private bool IsContacts => string.Equals(CurrentSection, "Contacts", StringComparison.OrdinalIgnoreCase);
+	private bool IsFiles =>
+		string.Equals(CurrentSection, "Vault", StringComparison.OrdinalIgnoreCase)
+		|| string.Equals(CurrentSection, "Library", StringComparison.OrdinalIgnoreCase)
+		|| string.Equals(CurrentSection, "Files & Media", StringComparison.OrdinalIgnoreCase);
+	private bool IsMusic => string.Equals(CurrentSection, "Songs & Setlists", StringComparison.OrdinalIgnoreCase);
 	private bool IsTasks => string.Equals(CurrentSection, "Tasks", StringComparison.OrdinalIgnoreCase);
 	private bool IsManager => string.Equals(CurrentSection, "AI Manager", StringComparison.OrdinalIgnoreCase);
 
@@ -81,15 +185,23 @@ public partial class FeaturePage : ContentPage
 	{
 		var chat = IsChat;
 		var calendar = IsCalendar;
+		var shows = IsShows;
+		var contacts = IsContacts;
+		var files = IsFiles;
+		var music = IsMusic;
 		var tasks = IsTasks;
 		var manager = IsManager;
-		var dataSection = calendar || tasks || manager;
+		var dataSection = calendar || shows || contacts || files || music || tasks || manager;
 		ItemsView.IsVisible = !chat && !dataSection;
 		ItemEntryPanel.IsVisible = !chat && !dataSection;
 		AuthPanel.IsVisible = chat && !_backend.IsSignedIn;
 		SetupPanel.IsVisible = chat && _backend.IsSignedIn && !_hasBand;
 		ChatPanel.IsVisible = chat && _backend.IsSignedIn && _hasBand;
 		CalendarPanel.IsVisible = calendar && _backend.IsSignedIn && _hasBand;
+		ShowsPanel.IsVisible = shows && _backend.IsSignedIn && _hasBand;
+		ContactsPanel.IsVisible = contacts && _backend.IsSignedIn && _hasBand;
+		FilesPanel.IsVisible = files && _backend.IsSignedIn && _hasBand;
+		MusicPanel.IsVisible = music && _backend.IsSignedIn && _hasBand;
 		TasksPanel.IsVisible = tasks && _backend.IsSignedIn && _hasBand;
 		ManagerPanel.IsVisible = manager && _backend.IsSignedIn && _hasBand;
 		SignInRequiredPanel.IsVisible = dataSection && (!_backend.IsSignedIn || !_hasBand);
@@ -129,7 +241,7 @@ public partial class FeaturePage : ContentPage
 			if (signUp)
 			{
 				await _backend.SignUpAsync(email, password);
-				AuthStatusLabel.Text = "Account created. If email confirmation is enabled, verify your email, then sign in.";
+				AuthStatusLabel.Text = "Account created. If email confirmation is enabled, verify your email, then return here to sign in.";
 				if (!_backend.IsSignedIn)
 					return;
 			}
@@ -158,22 +270,270 @@ public partial class FeaturePage : ContentPage
 		_hasBand = await _backend.GetCurrentBandIdAsync() is not null;
 		UpdateSectionVisibility();
 		if (!_hasBand)
+		{
+			_messages.Clear();
+			_pendingMessages.Clear();
 			return;
+		}
 
-		var messages = await _backend.LoadMessagesAsync();
-		_messages.Clear();
-		foreach (var message in messages)
-			_messages.Add(message);
+		_isLoadingMessages = true;
+		try
+		{
+			await _backend.SubscribeToMessagesAsync();
+			var messages = await _backend.LoadMessagesAsync();
+			_messages.Clear();
+			foreach (var message in messages
+				.Concat(_pendingMessages)
+				.GroupBy(item => item.Id)
+				.Select(group => group.First())
+				.OrderBy(item => item.CreatedAt)
+				.ThenBy(item => item.Id))
+			{
+				_messages.Add(message);
+			}
 
-		await _backend.SubscribeToMessagesAsync();
+			_pendingMessages.Clear();
+		}
+		finally
+		{
+			_isLoadingMessages = false;
+		}
 	}
 
 	private async Task LoadEventsAsync()
 	{
 		var events = await _backend.LoadEventsAsync();
+		foreach (var item in events)
+			item.StartsAt = BandTimeZones.ToUserLocal(item.StartsAt, _userTimeZoneId);
 		_events.Clear();
 		foreach (var item in events)
 			_events.Add(item);
+		RenderCalendar();
+	}
+
+	private async Task LoadShowsAsync()
+	{
+		var shows = await _backend.LoadEventsAsync("show");
+		foreach (var item in shows)
+			item.StartsAt = BandTimeZones.ToUserLocal(item.StartsAt, _userTimeZoneId);
+		_shows.Clear();
+		foreach (var item in shows)
+			_shows.Add(item);
+	}
+
+	private async Task LoadContactsAsync()
+	{
+		var contacts = await _backend.LoadContactsAsync();
+		_contacts.Clear();
+		foreach (var contact in contacts)
+			_contacts.Add(contact);
+		ShowPromoterPicker.ItemsSource = contacts;
+		ShowPromoterPicker.ItemDisplayBinding = new Binding(nameof(BandContact.Name));
+	}
+
+	private async Task LoadFilesAsync()
+	{
+		var files = await _backend.LoadFilesAsync();
+		var canDelete = await _backend.IsCurrentBandManagerAsync();
+		foreach (var file in files)
+			file.CanDelete = canDelete;
+		_allFiles.Clear();
+		_allFiles.AddRange(files);
+		UpdateVisibleFiles();
+	}
+
+	private void OnLibraryCategoryChanged(object? sender, EventArgs e)
+	{
+		UpdateVisibleFiles();
+	}
+
+	private void UpdateVisibleFiles()
+	{
+		if (LibraryCategoryPicker.SelectedIndex < 0)
+			return;
+
+		var category = LibraryCategories[LibraryCategoryPicker.SelectedIndex].Value;
+		_files.Clear();
+		foreach (var file in _allFiles.Where(file => string.Equals(file.Category, category, StringComparison.OrdinalIgnoreCase)))
+			_files.Add(file);
+	}
+
+	private async void OnFilePreviewBindingContextChanged(object? sender, EventArgs e)
+	{
+		if (sender is not Image image)
+			return;
+
+		image.Source = null;
+		if (image.BindingContext is not BandFile file || !file.HasPreview || _previewCancellation is null)
+			return;
+
+		var cancellationToken = _previewCancellation.Token;
+		try
+		{
+			ImageSource source;
+			if (file.Category == "photos")
+			{
+				var url = await _backend.CreateSignedBandFileUrlAsync(file.StoragePath, file.StorageProvider);
+				source = ImageSource.FromUri(new Uri(url));
+			}
+			else
+			{
+				if (!_videoPreviews.TryGetValue(file.Id, out var previewTask))
+				{
+					previewTask = LoadVideoPreviewAsync(file, cancellationToken);
+					_videoPreviews[file.Id] = previewTask;
+				}
+				var bytes = await previewTask;
+				source = ImageSource.FromStream(() => new MemoryStream(bytes, writable: false));
+			}
+
+			if (!cancellationToken.IsCancellationRequested && ReferenceEquals(image.BindingContext, file))
+				image.Source = source;
+		}
+		catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+		{
+		}
+		catch (Exception ex)
+		{
+			_videoPreviews.Remove(file.Id);
+			FilesStatusLabel.Text = $"Could not load preview for {file.FileName}: {ex.Message}";
+		}
+	}
+
+	private async Task<byte[]> LoadVideoPreviewAsync(BandFile file, CancellationToken cancellationToken)
+	{
+		await _videoPreviewGate.WaitAsync(cancellationToken);
+		try
+		{
+			var url = await _backend.CreateSignedBandFileUrlAsync(file.StoragePath, file.StorageProvider);
+			cancellationToken.ThrowIfCancellationRequested();
+			return await VideoPreviewService.CreateAsync(url, file.FileName, cancellationToken);
+		}
+		finally
+		{
+			_videoPreviewGate.Release();
+		}
+	}
+
+	private void RenderCalendar()
+	{
+		CalendarMonthLabel.Text = _displayedMonth.ToString("MMMM yyyy");
+		SelectedCalendarDateLabel.Text = _selectedCalendarDate.ToString("dddd, MMMM d");
+		_selectedDayEvents.Clear();
+		foreach (var item in _events.Where(item => GetCalendarLocalStart(item).Date == _selectedCalendarDate))
+			_selectedDayEvents.Add(item);
+
+		CalendarDaysGrid.Children.Clear();
+		var firstDay = new DateTime(_displayedMonth.Year, _displayedMonth.Month, 1);
+		var firstColumn = ((int)firstDay.DayOfWeek + 6) % 7;
+		var surfaceColor = (Color)Application.Current!.Resources["Surface"];
+		var accentColor = (Color)Application.Current.Resources["Steel"];
+		var eventColor = (Color)Application.Current.Resources["CalendarEvent"];
+		var todayColor = (Color)Application.Current.Resources["CalendarToday"];
+		var borderColor = (Color)Application.Current.Resources["BorderSubtle"];
+		var selectedTextColor = (Color)Application.Current.Resources["AppBackground"];
+		var today = BandTimeZones.Today(_userTimeZoneId);
+		_renderedCalendarToday = today;
+
+		for (var day = 1; day <= DateTime.DaysInMonth(_displayedMonth.Year, _displayedMonth.Month); day++)
+		{
+			var date = new DateTime(_displayedMonth.Year, _displayedMonth.Month, day);
+			var hasEvents = _events.Any(item => GetCalendarLocalStart(item).Date == date);
+			var isSelected = date == _selectedCalendarDate;
+			var isToday = date == today;
+			var button = new Button
+			{
+				Text = day.ToString(),
+				FontSize = 12,
+				Padding = 0,
+				HeightRequest = 46,
+				CornerRadius = 8,
+				BackgroundColor = isToday ? todayColor : hasEvents ? eventColor : isSelected ? accentColor : surfaceColor,
+				BorderColor = isSelected ? Colors.White : borderColor,
+				BorderWidth = isSelected ? 2 : 1,
+				TextColor = isToday ? selectedTextColor : hasEvents ? Colors.White : isSelected ? selectedTextColor : Colors.White,
+				FontAttributes = isToday ? FontAttributes.Bold : FontAttributes.None,
+				BindingContext = date
+			};
+
+			button.Clicked += OnCalendarDaySelected;
+			var cell = firstColumn + day - 1;
+			SemanticProperties.SetDescription(button, $"{date:D}{(isToday ? ", today" : string.Empty)}{(hasEvents ? ", has events" : string.Empty)}{(isSelected ? ", selected" : string.Empty)}");
+			View dayView = button;
+			if (isToday && hasEvents)
+			{
+				var container = new Grid();
+				container.Children.Add(button);
+				container.Children.Add(new BoxView
+				{
+					Color = eventColor,
+					WidthRequest = 7,
+					HeightRequest = 7,
+					CornerRadius = 4,
+					HorizontalOptions = LayoutOptions.End,
+					VerticalOptions = LayoutOptions.End,
+					Margin = 5,
+					InputTransparent = true
+				});
+				dayView = container;
+			}
+			CalendarDaysGrid.Children.Add(dayView);
+			Grid.SetColumn(dayView, cell % 7);
+			Grid.SetRow(dayView, cell / 7);
+		}
+	}
+
+	private void OnCalendarTodayTick(object? sender, EventArgs e)
+	{
+		if (_hasBand && BandTimeZones.Today(_userTimeZoneId) != _renderedCalendarToday)
+			RenderCalendar();
+	}
+
+	private void OnCalendarDaySelected(object? sender, EventArgs e)
+	{
+		if (sender is Button { BindingContext: DateTime date })
+		{
+			_selectedCalendarDate = date;
+			RenderCalendar();
+		}
+	}
+
+	private void OnPreviousCalendarMonth(object? sender, EventArgs e)
+	{
+		_displayedMonth = _displayedMonth.AddMonths(-1);
+		_selectedCalendarDate = _displayedMonth;
+		RenderCalendar();
+	}
+
+	private void OnNextCalendarMonth(object? sender, EventArgs e)
+	{
+		_displayedMonth = _displayedMonth.AddMonths(1);
+		_selectedCalendarDate = _displayedMonth;
+		RenderCalendar();
+	}
+
+	private static DateTime GetCalendarLocalStart(BandEvent item) => item.StartsAt;
+
+	private async Task LoadMusicAsync()
+	{
+		var songs = await _backend.LoadSongsAsync();
+		_songs.Clear();
+		foreach (var song in songs)
+			_songs.Add(song);
+
+		var shows = await _backend.LoadEventsAsync("show");
+		_setlistShows.Clear();
+		foreach (var show in shows)
+			_setlistShows.Add(show);
+
+		var setlists = await _backend.LoadSetlistsAsync(songs, shows);
+		_setlists.Clear();
+		foreach (var setlist in setlists)
+			_setlists.Add(setlist);
+
+		SetlistSongPicker.ItemsSource = songs;
+		SetlistShowPicker.ItemsSource = shows;
+		SetlistPicker.ItemsSource = setlists;
 	}
 
 	private async Task LoadTasksAsync()
@@ -192,10 +552,9 @@ public partial class FeaturePage : ContentPage
 
 		try
 		{
-			var startsAt = DateTime.SpecifyKind(
-				(EventDatePicker.Date ?? DateTime.Today).Date + (EventTimePicker.Time ?? TimeSpan.Zero),
-				DateTimeKind.Local);
-			await _backend.CreateEventAsync(title, startsAt, EventLocationEntry.Text ?? string.Empty);
+			var localStart = _selectedCalendarDate.Date + (EventTimePicker.Time ?? TimeSpan.Zero);
+			var startsAt = BandTimeZones.ToUtc(localStart, _userTimeZoneId);
+			await _backend.CreateEventAsync(title, startsAt, EventLocationEntry.Text ?? string.Empty, _userTimeZoneId);
 			EventTitleEntry.Text = string.Empty;
 			EventLocationEntry.Text = string.Empty;
 			await LoadEventsAsync();
@@ -203,6 +562,279 @@ public partial class FeaturePage : ContentPage
 		catch (Exception ex)
 		{
 			await DisplayAlertAsync("Could not save event", ex.Message, "OK");
+			return;
+		}
+
+		try
+		{
+			await RefreshEventRemindersAsync();
+		}
+		catch (Exception ex)
+		{
+			await DisplayAlertAsync("Event saved, reminders unavailable", ex.Message, "OK");
+		}
+	}
+
+	private async void OnAddShow(object? sender, EventArgs e)
+	{
+		var title = ShowTitleEntry.Text?.Trim() ?? string.Empty;
+		if (string.IsNullOrWhiteSpace(title))
+		{
+			await DisplayAlertAsync("Show name required", "Enter a name for the show.", "OK");
+			return;
+		}
+
+		try
+		{
+			var localStart = (ShowDatePicker.Date ?? BandTimeZones.Today(_userTimeZoneId)).Date
+				+ (ShowTimePicker.Time ?? TimeSpan.Zero);
+			var startsAt = BandTimeZones.ToUtc(localStart, _userTimeZoneId);
+			var promoter = ShowPromoterPicker.SelectedItem as BandContact;
+			await _backend.CreateShowAsync(
+				title,
+				startsAt,
+				ShowVenueEntry.Text ?? string.Empty,
+				ShowBookingStatusPicker.SelectedItem?.ToString() ?? "planned",
+				promoter?.Id,
+				ShowTicketUrlEntry.Text ?? string.Empty,
+				_userTimeZoneId);
+			ShowTitleEntry.Text = string.Empty;
+			ShowVenueEntry.Text = string.Empty;
+			ShowTicketUrlEntry.Text = string.Empty;
+			await LoadShowsAsync();
+		}
+		catch (Exception ex)
+		{
+			await DisplayAlertAsync("Could not save show", ex.Message, "OK");
+			return;
+		}
+
+		try
+		{
+			await RefreshEventRemindersAsync();
+		}
+		catch (Exception ex)
+		{
+			await DisplayAlertAsync("Show saved, reminders unavailable", ex.Message, "OK");
+		}
+	}
+
+	private async void OnAddContact(object? sender, EventArgs e)
+	{
+		var name = ContactNameEntry.Text?.Trim() ?? string.Empty;
+		if (string.IsNullOrWhiteSpace(name))
+		{
+			await DisplayAlertAsync("Contact name required", "Enter a name for this contact.", "OK");
+			return;
+		}
+
+		try
+		{
+			await _backend.CreateContactAsync(new BandContact
+			{
+				Name = name,
+				Organization = ContactOrganizationEntry.Text ?? string.Empty,
+				Category = ContactCategoryPicker.SelectedItem?.ToString() ?? "other",
+				Email = ContactEmailEntry.Text ?? string.Empty,
+				Phone = ContactPhoneEntry.Text ?? string.Empty,
+				Notes = ContactNotesEntry.Text ?? string.Empty
+			});
+			ContactNameEntry.Text = string.Empty;
+			ContactOrganizationEntry.Text = string.Empty;
+			ContactEmailEntry.Text = string.Empty;
+			ContactPhoneEntry.Text = string.Empty;
+			ContactNotesEntry.Text = string.Empty;
+			await LoadContactsAsync();
+		}
+		catch (Exception ex)
+		{
+			await DisplayAlertAsync("Could not save contact", ex.Message, "OK");
+		}
+	}
+
+	private async void OnUploadFile(object? sender, EventArgs e)
+	{
+		try
+		{
+			var file = await FilePicker.Default.PickAsync(new PickOptions
+			{
+				PickerTitle = "Choose a photo, recording, or document"
+			});
+			if (file is null)
+				return;
+
+			UploadFileButton.IsEnabled = false;
+			FilesStatusLabel.Text = "Uploading...";
+			await using var stream = await file.OpenReadAsync();
+			var category = LibraryCategories[LibraryCategoryPicker.SelectedIndex].Value;
+			await _backend.UploadBandFileAsync(stream, file.FileName, file.ContentType ?? "application/octet-stream", category);
+			await LoadFilesAsync();
+			FilesStatusLabel.Text = "Upload complete. Files are visible to your band members.";
+		}
+		catch (Exception ex)
+		{
+			FilesStatusLabel.Text = $"Could not upload file: {ex.Message}";
+			await DisplayAlertAsync("Could not upload file", ex.Message, "OK");
+		}
+		finally
+		{
+			UploadFileButton.IsEnabled = true;
+		}
+	}
+
+	private async void OnFilePreviewTapped(object? sender, TappedEventArgs e)
+	{
+		if (sender is Border { BindingContext: BandFile { Category: "photos" } file })
+			await OpenBandFileAsync(file);
+	}
+
+	private async void OnOpenBandFile(object? sender, EventArgs e)
+	{
+		if (sender is Button { BindingContext: BandFile file })
+			await OpenBandFileAsync(file);
+	}
+
+	private async Task OpenBandFileAsync(BandFile file)
+	{
+		if (_isOpeningFile)
+			return;
+
+		_isOpeningFile = true;
+		try
+		{
+			var signedUrl = await _backend.CreateSignedBandFileUrlAsync(file.StoragePath, file.StorageProvider);
+			if (!Uri.TryCreate(signedUrl, UriKind.Absolute, out var uri)
+				|| uri.Scheme != Uri.UriSchemeHttps)
+			{
+				throw new InvalidOperationException("The storage service returned an invalid file link.");
+			}
+
+			if (file.Category == "photos")
+				await PhotoViewerPage.OpenAsync(this, file.FileName, signedUrl);
+			else
+				await Launcher.Default.OpenAsync(uri);
+		}
+		catch (Exception ex)
+		{
+			await DisplayAlertAsync("Could not open file", ex.Message, "OK");
+		}
+		finally
+		{
+			_isOpeningFile = false;
+		}
+	}
+
+	private async void OnDownloadBandFile(object? sender, EventArgs e)
+	{
+		if (sender is not Button { BindingContext: BandFile file } button)
+			return;
+
+		button.IsEnabled = false;
+		try
+		{
+			var url = await _backend.CreateSignedBandFileUrlAsync(file.StoragePath, file.StorageProvider);
+			var saved = await BandFileDownloadService.SaveAsync(url, file.FileName);
+			if (saved)
+				FilesStatusLabel.Text = $"Downloaded {file.FileName}.";
+		}
+		catch (Exception ex)
+		{
+			await DisplayAlertAsync("Could not download file", ex.Message, "OK");
+		}
+		finally
+		{
+			button.IsEnabled = true;
+		}
+	}
+
+	private async void OnDeleteBandFile(object? sender, EventArgs e)
+	{
+		if (sender is not Button { BindingContext: BandFile file } button)
+			return;
+
+		if (!await DisplayAlertAsync("Delete file?", $"Delete {file.FileName} for the whole band?", "Delete", "Cancel"))
+			return;
+
+		button.IsEnabled = false;
+		try
+		{
+			await _backend.DeleteBandFileAsync(file);
+			_allFiles.Remove(file);
+			_videoPreviews.Remove(file.Id);
+			UpdateVisibleFiles();
+			FilesStatusLabel.Text = $"Deleted {file.FileName}.";
+		}
+		catch (Exception ex)
+		{
+			await DisplayAlertAsync("Could not delete file", ex.Message, "OK");
+		}
+		finally
+		{
+			button.IsEnabled = true;
+		}
+	}
+
+	private async void OnAddSong(object? sender, EventArgs e)
+	{
+		var title = SongTitleEntry.Text?.Trim() ?? string.Empty;
+		if (string.IsNullOrWhiteSpace(title))
+		{
+			await DisplayAlertAsync("Song title required", "Enter a song title.", "OK");
+			return;
+		}
+
+		try
+		{
+			await _backend.CreateSongAsync(title, SongNotesEntry.Text ?? string.Empty);
+			SongTitleEntry.Text = string.Empty;
+			SongNotesEntry.Text = string.Empty;
+			await LoadMusicAsync();
+		}
+		catch (Exception ex)
+		{
+			await DisplayAlertAsync("Could not save song", ex.Message, "OK");
+		}
+	}
+
+	private async void OnCreateSetlist(object? sender, EventArgs e)
+	{
+		var title = SetlistTitleEntry.Text?.Trim() ?? string.Empty;
+		if (string.IsNullOrWhiteSpace(title))
+		{
+			await DisplayAlertAsync("Setlist name required", "Enter a name for the setlist.", "OK");
+			return;
+		}
+
+		try
+		{
+			var show = SetlistShowPicker.SelectedItem as BandEvent;
+			await _backend.CreateSetlistAsync(title, show?.Id);
+			SetlistTitleEntry.Text = string.Empty;
+			await LoadMusicAsync();
+		}
+		catch (Exception ex)
+		{
+			await DisplayAlertAsync("Could not create setlist", ex.Message, "OK");
+		}
+	}
+
+	private async void OnAddSongToSetlist(object? sender, EventArgs e)
+	{
+		if (SetlistPicker.SelectedItem is not BandSetlistViewModel setlist
+			|| SetlistSongPicker.SelectedItem is not BandSong song)
+		{
+			await DisplayAlertAsync("Choose a setlist and song", "Select both a setlist and a song first.", "OK");
+			return;
+		}
+
+		try
+		{
+			await _backend.AddSongToSetlistAsync(setlist.Id, song.Id);
+			await LoadMusicAsync();
+		}
+		catch (Exception ex)
+		{
+			await DisplayAlertAsync("Could not update setlist", ex.Message, "OK");
 		}
 	}
 
@@ -297,61 +929,6 @@ public partial class FeaturePage : ContentPage
 		}
 	}
 
-	private async void OnCreateBand(object? sender, EventArgs e)
-	{
-		var name = BandNameEntry.Text?.Trim() ?? string.Empty;
-		if (string.IsNullOrWhiteSpace(name))
-		{
-			SetupStatusLabel.Text = "Enter a band name.";
-			return;
-		}
-
-		try
-		{
-			await _backend.CreateBandAsync(name);
-			SetupStatusLabel.Text = string.Empty;
-			await UpdateChatStateAsync();
-		}
-		catch (Exception ex)
-		{
-			SetupStatusLabel.Text = ex.Message;
-		}
-	}
-
-	private async void OnJoinBand(object? sender, EventArgs e)
-	{
-		var code = InviteCodeEntry.Text?.Trim() ?? string.Empty;
-		if (string.IsNullOrWhiteSpace(code))
-		{
-			SetupStatusLabel.Text = "Enter the invite code from a band manager.";
-			return;
-		}
-
-		try
-		{
-			await _backend.JoinBandAsync(code);
-			SetupStatusLabel.Text = string.Empty;
-			await UpdateChatStateAsync();
-		}
-		catch (Exception ex)
-		{
-			SetupStatusLabel.Text = ex.Message;
-		}
-	}
-
-	private async void OnCreateInvite(object? sender, EventArgs e)
-	{
-		try
-		{
-			var code = await _backend.CreateInviteAsync();
-			await DisplayAlertAsync("Band invite", $"Share this code with a band member: {code}", "OK");
-		}
-		catch (Exception ex)
-		{
-			await DisplayAlertAsync("Could not create invite", ex.Message, "OK");
-		}
-	}
-
 	private async void OnSendMessage(object? sender, EventArgs e)
 	{
 		var message = MessageEntry.Text?.Trim();
@@ -387,8 +964,29 @@ public partial class FeaturePage : ContentPage
 	{
 		MainThread.BeginInvokeOnMainThread(() =>
 		{
-			if (_messages.All(existing => existing.Id != message.Id))
-				_messages.Add(message);
+			if (_isLoadingMessages)
+			{
+				_pendingMessages.Add(message);
+				return;
+			}
+
+			if (_messages.Any(existing => existing.Id == message.Id))
+				return;
+
+			var insertionIndex = 0;
+			while (insertionIndex < _messages.Count
+				&& CompareMessages(_messages[insertionIndex], message) <= 0)
+			{
+				insertionIndex++;
+			}
+
+			_messages.Insert(insertionIndex, message);
 		});
+	}
+
+	private static int CompareMessages(BandMessage first, BandMessage second)
+	{
+		var timeComparison = first.CreatedAt.CompareTo(second.CreatedAt);
+		return timeComparison != 0 ? timeComparison : first.Id.CompareTo(second.Id);
 	}
 }
