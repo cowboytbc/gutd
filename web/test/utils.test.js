@@ -1,6 +1,21 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { attachmentType, localDateKey, localDateTime, MAX_FILE_SIZE, messageTime, previewKind, splitLinks, validateFile } from '../src/utils.js';
+import { attachmentType, isCalendarReminder, localDateKey, localDateTime, MAX_FILE_SIZE, messageTime, previewKind, recordingFolderPath, splitLinks, validateFile } from '../src/utils.js';
+
+test('recording folders preserve nested relative paths and reject invalid paths', () => {
+  assert.equal(recordingFolderPath({ name: 'take.wav', webkitRelativePath: 'Session/Drums/take.wav' }), 'Session/Drums');
+  assert.throws(() => recordingFolderPath({ name: 'take.wav', webkitRelativePath: '../take.wav' }), /invalid/);
+  assert.throws(() => recordingFolderPath({ name: 'take.wav', webkitRelativePath: '' }), /folder path/);
+});
+
+test('only manager calendar reminders without attachments are deletable by other members', () => {
+  const reminder = { sender_id: null, sender_email: 'MANAGER', body: 'Calendar reminder: Event "Practice" is today.', image_path: null };
+  assert.equal(isCalendarReminder(reminder), true);
+  assert.equal(isCalendarReminder({ ...reminder, sender_id: 'member' }), false);
+  assert.equal(isCalendarReminder({ ...reminder, sender_email: 'Other' }), false);
+  assert.equal(isCalendarReminder({ ...reminder, body: 'Other message' }), false);
+  assert.equal(isCalendarReminder({ ...reminder, image_path: 'file' }), false);
+});
 
 test('links preserve surrounding text and only make web addresses clickable', () => {
   assert.deepEqual(splitLinks('See www.example.com/a, then https://example.com!'), [
@@ -15,9 +30,11 @@ test('attachments match the chat bucket formats and size limit', () => {
   assert.deepEqual(attachmentType('clip.mov'), { kind: 'video', contentType: 'video/quicktime', extension: 'mov' });
   assert.throws(() => attachmentType('file.exe'), /supported/);
   assert.doesNotThrow(() => validateFile({ name: 'file.pdf', size: MAX_FILE_SIZE }));
-  assert.throws(() => validateFile({ name: 'file.pdf', size: MAX_FILE_SIZE + 1 }), /50 MB/);
+  assert.doesNotThrow(() => validateFile({ name: 'file.pdf', size: 5 * 1024 ** 3 + 1 }));
+  assert.throws(() => validateFile({ name: 'file.pdf', size: MAX_FILE_SIZE + 1 }), /10 TB/);
   assert.throws(() => validateFile({ name: '../file.pdf', size: 1 }), /valid name/);
-  assert.throws(() => validateFile({ name: 'file.pdf', size: 0 }), /non-empty/);
+  assert.doesNotThrow(() => validateFile({ name: 'file.pdf', size: 0 }));
+  assert.throws(() => validateFile({ name: 'file.pdf', size: -1 }), /10 TB/);
 });
 
 test('calendar uses local dates and rejects invalid input', () => {
