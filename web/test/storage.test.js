@@ -1,0 +1,83 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createStorage } from '../src/storage.js';
+
+function fakeStorage({ targets = [], uploadError = null, signedUrl } = {}) {
+  const calls = [];
+  const supabase = {
+    functions: {
+      async invoke(name, { body }) {
+        calls.push({ name, ...body });
+        if (body.action === 'prepare-upload') return { data: targets.shift(), error: null };
+        if (body.action === 'create-download-url') return { data: { url: signedUrl }, error: null };
+        return { data: { deleted: true }, error: null };
+      }
+    },
+    storage: {
+      from(bucket) {
+        return {
+          async upload(path) { calls.push({ action: 'supabase-upload', bucket, path }); return { error: uploadError }; },
+          async remove(paths) { calls.push({ action: 'supabase-remove', bucket, paths }); return { error: null }; },
+          async createSignedUrl(path) { calls.push({ action: 'supabase-sign', bucket, path }); return { data: { signedUrl }, error: null }; }
+        };
+      }
+    }
+  };
+  const fetchFile = async (url, options) => {
+    calls.push({ action: 'b2-upload', url, ...options });
+    return { ok: true };
+  };
+  return { storage: createStorage(supabase, fetchFile), calls };
+}
+
+const file = { name: 'song.mp3', size: 12 };
+const path = 'band/user/song.mp3';
+const b2Url = 'https://s3.us-east-005.backblazeb2.com/bucket/object?signature=test';
+
+test('uploads to Supabase until the storage service chooses Backblaze', async () => {
+  const { storage, calls } = fakeStorage({ targets: [{ provider: 'supabase' }] });
+  assert.equal(await storage.upload('chat-photos', 'chat', path, file, 'audio/mpeg'), 'supabase');
+  assert.equal(calls[0].action, 'prepare-upload');
+  assert.equal(calls[0].sizeBytes, file.size);
+  assert.equal(calls[1].action, 'supabase-upload');
+});
+
+test('uploads to Backblaze when the threshold is reached or Supabase reports its quota', async () => {
+  for (const options of [
+    { targets: [{ provider: 'backblaze', uploadUrl: b2Url }] },
+    { targets: [{ provider: 'supabase' }, { provider: 'backblaze', uploadUrl: b2Url }], uploadError: { message: 'exceed_storage_size_quota' } }
+  ]) {
+    const { storage, calls } = fakeStorage(options);
+    assert.equal(await storage.upload('chat-photos', 'chat', path, file, 'audio/mpeg'), 'backblaze');
+    const upload = calls.find(call => call.action === 'b2-upload');
+    assert.equal(upload.url, b2Url);
+    assert.equal(upload.method, 'PUT');
+    assert.equal(upload.body, file);
+    if (options.uploadError) assert.equal(calls.find(call => call.forceBackblaze)?.action, 'prepare-upload');
+  }
+});
+
+test('does not send non-quota errors or untrusted upload URLs to Backblaze', async () => {
+  const denied = fakeStorage({ targets: [{ provider: 'supabase' }], uploadError: { message: 'Access denied' } });
+  await assert.rejects(denied.storage.upload('chat-photos', 'chat', path, file, 'audio/mpeg'), /Access denied/);
+  assert.equal(denied.calls.filter(call => call.action === 'prepare-upload').length, 1);
+  const invalid = fakeStorage({ targets: [{ provider: 'backblaze', uploadUrl: 'https://example.com/upload' }] });
+  await assert.rejects(invalid.storage.upload('chat-photos', 'chat', path, file, 'audio/mpeg'), /invalid file link/);
+  assert.equal(invalid.calls.some(call => call.action === 'b2-upload'), false);
+});
+
+test('opens and deletes files with their recorded provider', async () => {
+  const b2 = fakeStorage({ signedUrl: b2Url });
+  assert.equal(await b2.storage.signedUrl('band-files', path, 'backblaze'), b2Url);
+  await b2.storage.removeRegistered('band-files', path, 'backblaze', { fileId: 'file-id' });
+  await b2.storage.removeUnregistered('chat-photos', 'chat', path, 'backblaze');
+  assert.deepEqual(b2.calls.map(call => call.action), ['create-download-url', 'delete-object', 'delete-unregistered-object']);
+  assert.equal(b2.calls[1].fileId, 'file-id');
+
+  const url = 'https://pibgazoibrdhwnotdazd.supabase.co/storage/v1/object/sign/band-files/file?token=test';
+  const legacy = fakeStorage({ signedUrl: url });
+  assert.equal(await legacy.storage.signedUrl('band-files', path, 'supabase'), url);
+  await legacy.storage.removeRegistered('band-files', path, 'supabase', { fileId: 'file-id' });
+  assert.deepEqual(legacy.calls.map(call => call.action), ['supabase-sign', 'supabase-remove']);
+  await assert.rejects(legacy.storage.signedUrl('band-files', path, 'unknown'), /invalid/);
+});
