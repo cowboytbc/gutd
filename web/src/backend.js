@@ -66,7 +66,7 @@ async function insertWithCleanup(table, column, record, bucket, kind, path, prov
   throw new Error(`Saving failed; the uploaded copy was removed: ${result.error.message}`);
 }
 
-export async function sendMessage(user, bandId, text, file) {
+export async function sendMessage(user, bandId, text, file, onProgress) {
   const body = text.trim();
   if (body.length > 4000) throw new Error('Messages must be 4000 characters or fewer.');
   if (!file) {
@@ -77,7 +77,7 @@ export async function sendMessage(user, bandId, text, file) {
   validateFile(file);
   const type = attachmentType(file.name);
   const path = `${bandId}/${user.id}/${crypto.randomUUID().replaceAll('-', '')}.${type.extension}`;
-  const provider = await storage.upload('chat-photos', 'chat', path, file, type.contentType);
+  const provider = await storage.upload('chat-photos', 'chat', path, file, type.contentType, onProgress);
   await insertWithCleanup('band_messages', 'image_path', {
     band_id: bandId, sender_id: user.id, sender_email: user.email || 'Band member',
     body: body || (type.kind === 'photo' ? 'Photo' : 'Attachment'),
@@ -129,13 +129,13 @@ export async function files(bandId, category) {
   }
 }
 
-export async function uploadFile(user, bandId, category, file, folderPath = '') {
+export async function uploadFile(user, bandId, category, file, folderPath = '', onProgress) {
   validateFile(file);
   if (folderPath && (category !== 'recording_sessions' || folderPath.length > 1024
     || folderPath.includes('\\') || folderPath.split('/').some(part => !part || part === '.' || part === '..')))
     throw new Error('The recording folder path is invalid.');
   const path = `${bandId}/${user.id}/${crypto.randomUUID().replaceAll('-', '')}/${file.name}`;
-  const provider = await storage.upload('band-files', 'vault', path, file, file.type || 'application/octet-stream');
+  const provider = await storage.upload('band-files', 'vault', path, file, file.type || 'application/octet-stream', onProgress);
   await insertWithCleanup('band_files', 'storage_path', {
     band_id: bandId, storage_path: path, storage_provider: provider, file_name: file.name, category, folder_path: folderPath, uploaded_by: user.id
   }, 'band-files', 'vault', path, provider);

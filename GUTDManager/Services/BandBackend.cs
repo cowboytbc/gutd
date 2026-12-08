@@ -731,7 +731,7 @@ public sealed class BandBackend
 		});
 	}
 
-	public async Task SendChatAttachmentAsync(Stream file, string fileName, string? caption)
+	public async Task SendChatAttachmentAsync(Stream file, string fileName, string? caption, IProgress<long>? progress = null)
 	{
 		await InitializeAsync();
 		if (caption?.Trim().Length > 4000)
@@ -757,7 +757,8 @@ public sealed class BandBackend
 			objectPath,
 			file,
 			fileType.ContentType,
-			accessToken);
+			accessToken,
+			progress);
 
 		try
 		{
@@ -966,7 +967,7 @@ public sealed class BandBackend
 		}
 	}
 
-	public async Task<BandFile> UploadBandFileAsync(Stream file, string fileName, string contentType, string category, string folderPath = "")
+	public async Task<BandFile> UploadBandFileAsync(Stream file, string fileName, string contentType, string category, string folderPath = "", IProgress<long>? progress = null)
 	{
 		if (string.IsNullOrWhiteSpace(fileName))
 			throw new ArgumentException("Choose a file with a name.", nameof(fileName));
@@ -1006,7 +1007,8 @@ public sealed class BandBackend
 			objectPath,
 			file,
 			parsedContentType,
-			accessToken);
+			accessToken,
+			progress);
 
 		var record = new BandFile
 		{
@@ -1116,7 +1118,7 @@ public sealed class BandBackend
 	}
 
 	private async Task<string> UploadFileStreamAsync(
-		string kind, string bucket, string path, Stream file, string contentType, string accessToken)
+		string kind, string bucket, string path, Stream file, string contentType, string accessToken, IProgress<long>? progress = null)
 	{
 		string? temporaryPath = null;
 		FileStream? temporaryFile = null;
@@ -1138,9 +1140,11 @@ public sealed class BandBackend
 			{
 				await using var buffer = new MemoryStream();
 				await source.CopyToAsync(buffer);
-				return await UploadWithFallbackAsync(kind, bucket, path, buffer.GetBuffer(), checked((int)buffer.Length), contentType, accessToken);
+				var uploaded = await UploadWithFallbackAsync(kind, bucket, path, buffer.GetBuffer(), checked((int)buffer.Length), contentType, accessToken);
+				progress?.Report(size);
+				return uploaded;
 			}
-			return await UploadMultipartAsync(kind, path, source, size, contentType);
+			return await UploadMultipartAsync(kind, path, source, size, contentType, progress);
 		}
 		finally
 		{
@@ -1151,7 +1155,7 @@ public sealed class BandBackend
 		}
 	}
 
-	private async Task<string> UploadMultipartAsync(string kind, string path, Stream source, long size, string contentType)
+	private async Task<string> UploadMultipartAsync(string kind, string path, Stream source, long size, string contentType, IProgress<long>? progress = null)
 	{
 		using var preparation = await InvokeBackblazeStorageAsync(new { action = "prepare-upload", kind, path, contentType, sizeBytes = size });
 		var target = preparation.RootElement;
@@ -1174,7 +1178,7 @@ public sealed class BandBackend
 				var url = urlElement.GetString()!;
 				ValidateBackblazeUrl(url);
 				using var request = new HttpRequestMessage(HttpMethod.Put, url);
-				request.Content = new StreamContent(new UploadPartStream(source, length));
+				request.Content = new StreamContent(new UploadPartStream(source, length, progress));
 				request.Content.Headers.ContentLength = length;
 				using var response = await LargeUploadHttpClient.SendAsync(request);
 				if (!response.IsSuccessStatusCode)

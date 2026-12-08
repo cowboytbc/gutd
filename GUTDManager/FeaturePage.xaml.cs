@@ -725,7 +725,20 @@ public partial class FeaturePage : ContentPage
 			FilesStatusLabel.Text = "Uploading...";
 			await using var stream = await file.OpenReadAsync();
 			var category = LibraryCategories[LibraryCategoryPicker.SelectedIndex].Value;
-			await _backend.UploadBandFileAsync(stream, file.FileName, file.ContentType ?? "application/octet-stream", category);
+			UploadProgressBar.Progress = 0;
+			UploadProgressBar.IsVisible = true;
+			var total = stream.CanSeek ? Math.Max(1, stream.Length) : 0;
+			var sent = 0L;
+			var progress = new Progress<long>(bytes =>
+			{
+				sent += bytes;
+				if (total > 0)
+				{
+					UploadProgressBar.Progress = Math.Min(1d, (double)sent / total);
+					FilesStatusLabel.Text = $"Uploading {file.FileName}: {(int)(UploadProgressBar.Progress * 100)}%";
+				}
+			});
+			await _backend.UploadBandFileAsync(stream, file.FileName, file.ContentType ?? "application/octet-stream", category, "", progress);
 			await LoadFilesAsync();
 			FilesStatusLabel.Text = "Upload complete. Files are visible to your band members.";
 		}
@@ -736,6 +749,7 @@ public partial class FeaturePage : ContentPage
 		}
 		finally
 		{
+			UploadProgressBar.IsVisible = false;
 			UploadFileButton.IsEnabled = true;
 		}
 	}
@@ -778,18 +792,49 @@ public partial class FeaturePage : ContentPage
 			if (paths.Count == 0)
 				throw new InvalidOperationException("The selected folder has no files.");
 			paths.Sort(StringComparer.OrdinalIgnoreCase);
-			foreach (var path in paths)
+			var totalBytes = Math.Max(1L, paths.Sum(path => new FileInfo(path).Length));
+			var finishedBytes = 0L;
+			var failures = new List<string>();
+			UploadProgressBar.Progress = 0;
+			UploadProgressBar.IsVisible = true;
+			for (var index = 0; index < paths.Count; index++)
 			{
-				FilesStatusLabel.Text = $"Uploading {uploaded + 1} of {paths.Count}: {Path.GetFileName(path)}";
+				var path = paths[index];
 				var directory = Path.GetRelativePath(folder.Path, Path.GetDirectoryName(path)!);
 				var folderPath = directory == "." ? folder.Name : $"{folder.Name}/{directory.Replace('\\', '/')}";
-				var pickedFile = await Windows.Storage.StorageFile.GetFileFromPathAsync(path);
-				await using var stream = File.OpenRead(path);
-				await _backend.UploadBandFileAsync(stream, Path.GetFileName(path), pickedFile.ContentType, "recording_sessions", folderPath);
-				uploaded++;
+				var label = $"{index + 1} of {paths.Count}: {Path.GetFileName(path)}";
+				FilesStatusLabel.Text = $"Uploading {label}";
+				var fileBytes = new FileInfo(path).Length;
+				var fileSent = 0L;
+				var baseBytes = finishedBytes;
+				var progress = new Progress<long>(bytes =>
+				{
+					fileSent += bytes;
+					UploadProgressBar.Progress = Math.Min(1d, (double)(baseBytes + fileSent) / totalBytes);
+					FilesStatusLabel.Text = $"Uploading {label} ({(int)(UploadProgressBar.Progress * 100)}% overall)";
+				});
+				try
+				{
+					var pickedFile = await Windows.Storage.StorageFile.GetFileFromPathAsync(path);
+					await using var stream = File.OpenRead(path);
+					await _backend.UploadBandFileAsync(stream, Path.GetFileName(path), pickedFile.ContentType, "recording_sessions", folderPath, progress);
+					uploaded++;
+				}
+				catch (Exception fileException)
+				{
+					failures.Add($"{folderPath}/{Path.GetFileName(path)}: {fileException.Message}");
+				}
+				finishedBytes += fileBytes;
+				UploadProgressBar.Progress = Math.Min(1d, (double)finishedBytes / totalBytes);
 			}
 			await LoadFilesAsync();
-			FilesStatusLabel.Text = $"Uploaded {uploaded} files.";
+			if (failures.Count > 0)
+			{
+				FilesStatusLabel.Text = $"{uploaded} of {paths.Count} files uploaded. Problems: {string.Join(" | ", failures.Take(5))}{(failures.Count > 5 ? $" (+{failures.Count - 5} more)" : "")}";
+				await DisplayAlertAsync("Some files were not uploaded", FilesStatusLabel.Text, "OK");
+			}
+			else
+				FilesStatusLabel.Text = $"Uploaded {uploaded} files.";
 		}
 		catch (Exception ex)
 		{
@@ -803,6 +848,7 @@ public partial class FeaturePage : ContentPage
 		}
 		finally
 		{
+			UploadProgressBar.IsVisible = false;
 			UploadFolderButton.IsEnabled = true;
 			UploadFileButton.IsEnabled = true;
 			LibraryCategoryPicker.IsEnabled = true;

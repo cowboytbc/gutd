@@ -883,7 +883,15 @@ public partial class MainPage : ContentPage
 			else
 			{
 				await using var file = await photo.OpenReadAsync();
-				await _backend.SendChatAttachmentAsync(file, photo.FileName, body);
+				var total = file.CanSeek ? Math.Max(1, file.Length) : 0;
+				var sent = 0L;
+				var progress = new Progress<long>(bytes =>
+				{
+					sent += bytes;
+					if (total > 0)
+						ChatStatusLabel.Text = $"Uploading {photo.FileName}: {Math.Min(100, (int)(sent * 100 / total))}%";
+				});
+				await _backend.SendChatAttachmentAsync(file, photo.FileName, body, progress);
 			}
 			MessageEntry.Text = string.Empty;
 			ClearSelectedChatPhoto();

@@ -51,12 +51,30 @@ export function createStorage(supabase, fetchFile = fetch) {
     return { provider: 'backblaze', uploadUrl: trustedUrl(result.uploadUrl, 'backblaze') };
   }
 
-  async function uploadMultipart(target, file) {
+  function put(url, headers, body, onBytes) {
+    if (!onBytes || typeof XMLHttpRequest === 'undefined') return fetchFile(url, { method: 'PUT', headers, body });
+    return new Promise((resolve, reject) => {
+      const request = new XMLHttpRequest();
+      request.open('PUT', url);
+      for (const [name, value] of Object.entries(headers || {})) request.setRequestHeader(name, value);
+      request.upload.onprogress = event => onBytes(event.loaded);
+      request.onerror = () => reject(new Error('Network error during upload.'));
+      request.onabort = () => reject(new Error('The upload was cancelled.'));
+      request.onload = () => resolve({
+        ok: request.status >= 200 && request.status < 300, status: request.status, text: async () => request.responseText
+      });
+      request.send(body);
+    });
+  }
+
+  async function uploadMultipart(target, file, onProgress) {
     try {
       for (let offset = 0, partNumber = 1; offset < file.size; offset += target.partSize, partNumber++) {
         const part = await invoke({ action: 'multipart-part', sessionId: target.sessionId, partNumber });
         const url = trustedUrl(part.url, 'backblaze');
-        const response = await fetchFile(url, { method: 'PUT', body: file.slice(offset, offset + target.partSize) });
+        const response = await put(url, undefined, file.slice(offset, offset + target.partSize),
+          onProgress && (loaded => onProgress(offset + loaded)));
+        onProgress?.(Math.min(file.size, offset + target.partSize));
         if (!response.ok) throw new Error(`Backblaze part upload failed (${response.status}): ${await response.text()}`);
       }
     } catch (error) {
@@ -78,10 +96,10 @@ export function createStorage(supabase, fetchFile = fetch) {
     return 'backblaze';
   }
 
-  async function uploadBackblaze(target, file, contentType) {
+  async function uploadBackblaze(target, file, contentType, onProgress) {
     let response;
     try {
-      response = await fetchFile(target.uploadUrl, { method: 'PUT', headers: { 'Content-Type': contentType }, body: file });
+      response = await put(target.uploadUrl, { 'Content-Type': contentType }, file, onProgress);
     } catch (error) {
       throw new Error(`Could not upload to Backblaze. Check the bucket's browser access (CORS) settings: ${error.message}`);
     }
@@ -95,17 +113,17 @@ export function createStorage(supabase, fetchFile = fetch) {
   }
 
   return {
-    async upload(bucket, kind, path, file, contentType) {
+    async upload(bucket, kind, path, file, contentType, onProgress) {
       let target = await prepare(kind, path, file, contentType);
-      if (target.multipart) return uploadMultipart(target, file);
-      if (target.provider === 'backblaze') return uploadBackblaze(target, file, contentType);
+      if (target.multipart) return uploadMultipart(target, file, onProgress);
+      if (target.provider === 'backblaze') return uploadBackblaze(target, file, contentType, onProgress);
       const { error } = await supabase.storage.from(bucket).upload(path, file, { contentType });
-      if (!error) return 'supabase';
+      if (!error) { onProgress?.(file.size); return 'supabase'; }
       if (!isQuotaError(error)) throw new Error(error.message);
       target = await prepare(kind, path, file, contentType, true);
       if (target.provider !== 'backblaze') throw new Error('The storage service did not activate Backblaze.');
-      if (target.multipart) return uploadMultipart(target, file);
-      return uploadBackblaze(target, file, contentType);
+      if (target.multipart) return uploadMultipart(target, file, onProgress);
+      return uploadBackblaze(target, file, contentType, onProgress);
     },
 
     async removeUnregistered(bucket, kind, path, provider) {

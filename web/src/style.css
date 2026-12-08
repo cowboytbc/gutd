@@ -73,6 +73,9 @@ main{max-width:900px;margin:auto;padding:.5rem 1rem 2rem}
 .viewer-content pre{width:100%;max-height:60dvh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
 .viewer-download{display:inline-block;padding:.65rem .9rem;border:1px solid #485355;border-radius:10px}
 #status{white-space:pre-wrap;margin-top:.8rem;color:#e8c17a}
+.upload-progress{display:flex;align-items:center;gap:.8rem;margin-top:.8rem}
+.upload-progress progress{flex:1;height:1rem;accent-color:#e8c17a}
+.upload-progress[hidden]{display:none}
 .sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0)}
 [hidden]{display:none!important}
 @media(max-width:380px){main{padding-left:.6rem;padding-right:.6rem}.panel{padding:.75rem}.message{max-width:100%}.file-grid{grid-template-columns:1fr}}

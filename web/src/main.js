@@ -13,6 +13,18 @@ let chatObserver, vaultObserver;
 let viewerGeneration = 0;
 
 function status(message = '') { $('status').textContent = message; }
+function showProgress(label, done, total) {
+  const percent = total > 0 ? Math.min(100, Math.floor(done / total * 100)) : 100;
+  $('upload-progress-box').hidden = false;
+  $('upload-progress').value = percent;
+  $('upload-progress-text').textContent = `${label} ${percent}%`;
+}
+function hideProgress() { $('upload-progress-box').hidden = true; }
+async function withProgress(label, total, operation) {
+  showProgress(label, 0, total);
+  try { return await operation(done => showProgress(label, done, total)); }
+  finally { hideProgress(); }
+}
 function element(tag, text, className) {
   const node = document.createElement(tag);
   if (text !== undefined) node.textContent = text;
@@ -556,7 +568,9 @@ $('message-text').addEventListener('input', () => {
 $('message-form').addEventListener('submit', event => {
   event.preventDefault();
   busy(event.submitter || $('message-form').querySelector('[type=submit]'), async () => {
-    await api.sendMessage(state.user, state.member.band_id, $('message-text').value, $('chat-file').files[0]);
+    const chatFile = $('chat-file').files[0];
+    await withProgress('Uploading', chatFile?.size || 0, onBytes =>
+      api.sendMessage(state.user, state.member.band_id, $('message-text').value, chatFile, onBytes));
     $('message-text').value = ''; $('message-text').style.height = '';
     $('chat-file').value = ''; $('chat-file-name').textContent = '';
     await loadChat(true);
@@ -591,31 +605,45 @@ $('folder-form').addEventListener('submit', event => {
     const bandId = state.member.band_id;
     const generation = state.generation;
     let uploaded = 0;
+    const failures = [];
+    const total = files.reduce((sum, file) => sum + file.size, 0);
+    let finished = 0;
     try {
-      for (let i = 0; i < files.length; i++) {
-        if (generation !== state.generation) throw new Error('Your session changed.');
-        status(`Uploading ${i + 1} of ${files.length}: ${files[i].name}`);
-        await api.uploadFile(user, bandId, 'recording_sessions', files[i], paths[i]);
-        uploaded++;
-      }
-    } catch (error) {
-      if (generation === state.generation) {
-        try { await loadFiles(); }
-        catch (refreshError) {
-          throw new Error(`${uploaded} of ${files.length} files uploaded. ${error.message} Could not refresh files: ${refreshError.message}`);
+      await withProgress('Uploading folder', total, async onBytes => {
+        for (let i = 0; i < files.length; i++) {
+          if (generation !== state.generation) throw new Error('Your session changed.');
+          status(`Uploading ${i + 1} of ${files.length}: ${paths[i]}/${files[i].name}`);
+          try {
+            await api.uploadFile(user, bandId, 'recording_sessions', files[i], paths[i], loaded => onBytes(finished + loaded));
+            uploaded++;
+          } catch (error) {
+            failures.push(`${paths[i]}/${files[i].name}: ${error.message}`);
+          }
+          finished += files[i].size;
+          onBytes(finished);
         }
-      }
-      throw new Error(`${uploaded} of ${files.length} files uploaded. ${error.message}`);
+      });
+    } catch (error) {
+      failures.push(error.message);
     } finally {
       $('folder-input').value = '';
     }
-    await loadFiles(); status(`Uploaded ${uploaded} files.`);
+    if (generation === state.generation) {
+      try { await loadFiles(); }
+      catch (refreshError) { failures.push(`Could not refresh files: ${refreshError.message}`); }
+    }
+    if (failures.length) {
+      throw new Error(`${uploaded} of ${files.length} files uploaded. Problems: ${failures.slice(0, 5).join(' | ')}${failures.length > 5 ? ` (+${failures.length - 5} more)` : ''}`);
+    }
+    status(`Uploaded ${uploaded} files.`);
   });
 });
 $('vault-form').addEventListener('submit', event => {
   event.preventDefault();
   busy(event.submitter || $('vault-form').querySelector('[type=submit]'), async () => {
-    await api.uploadFile(state.user, state.member.band_id, $('vault-category').value, $('vault-file').files[0]);
+    const file = $('vault-file').files[0];
+    await withProgress('Uploading', file?.size || 0, onBytes =>
+      api.uploadFile(state.user, state.member.band_id, $('vault-category').value, file, '', onBytes));
     $('vault-file').value = ''; await loadFiles(); status('File uploaded.');
   });
 });

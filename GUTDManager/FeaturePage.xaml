@@ -185,7 +185,10 @@
                 <Button x:Name="UploadFolderButton" Grid.Column="2" Text="Upload folder" IsVisible="False" Clicked="OnUploadFolder" />
             </Grid>
             <Picker x:Name="RecordingFolderPicker" Grid.Row="1" Title="Recording folder" IsVisible="False" TextColor="White" SelectedIndexChanged="OnRecordingFolderChanged" />
-            <Label x:Name="FilesStatusLabel" Grid.Row="2" TextColor="{StaticResource TextSecondary}" />
+            <VerticalStackLayout Grid.Row="2" Spacing="4">
+                <ProgressBar x:Name="UploadProgressBar" Progress="0" IsVisible="False" ProgressColor="{StaticResource Steel}" />
+                <Label x:Name="FilesStatusLabel" TextColor="{StaticResource TextSecondary}" />
+            </VerticalStackLayout>
             <CollectionView x:Name="FilesView" Grid.Row="3">
                 <CollectionView.ItemTemplate>
                     <DataTemplate x:DataType="models:BandFile">
